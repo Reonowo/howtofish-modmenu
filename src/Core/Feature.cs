@@ -1,0 +1,74 @@
+using System;
+using System.Collections.Generic;
+using HowToFish.ModMenu.Core.Settings;
+using HowToFish.ModMenu.UI;
+using UnityEngine;
+using UnityEngine.InputSystem;
+
+namespace HowToFish.ModMenu.Core;
+
+// the extension contract: one concrete subclass per cheat, discovered by reflection.
+// declare settings in the constructor via the protected builders; declaration order = menu render order
+public abstract class Feature
+{
+    public abstract string Name { get; }        // config section + menu label; must be a plain constant
+    public abstract Tab Tab { get; }
+    public virtual string Description => null;  // tooltip
+
+    // created by the base for every feature; bound by featuremanager, mutated only via setenabled
+    public Setting<bool> Enabled { get; }
+    public Setting<Key> Hotkey { get; }
+
+    // runtime enabled state; only featuremanager.setenabled writes this
+    public bool IsEnabled { get; internal set; }
+
+    internal readonly List<SettingBase> DeclaredSettings = new List<SettingBase>();
+
+    protected Feature()
+    {
+        Enabled = new Setting<bool>("Enabled", false, "enable this feature", SettingKind.None);
+        Hotkey = new Setting<Key>("Hotkey", Key.None, "toggle hotkey (None = unbound)", SettingKind.Hotkey);
+    }
+
+    protected Setting<bool> Toggle(string key, bool defaultValue, string description = null)
+        => Declare(new Setting<bool>(key, defaultValue, description, SettingKind.Toggle));
+
+    protected Setting<float> Slider(string key, float defaultValue, float min, float max, string description = null)
+        => Declare(new Setting<float>(key, defaultValue, description, SettingKind.Slider) { Min = min, Max = max });
+
+    protected Setting<TEnum> Choice<TEnum>(string key, TEnum defaultValue, string description = null)
+        where TEnum : struct, Enum
+        => Declare(new Setting<TEnum>(key, defaultValue, description, SettingKind.Choice));
+
+    protected Setting<Color> ColorSetting(string key, Color defaultValue, string description = null)
+        => Declare(new Setting<Color>(key, defaultValue, description, SettingKind.Color));
+
+    protected Setting<Key> HotkeySetting(string key, Key defaultValue, string description = null)
+        => Declare(new Setting<Key>(key, defaultValue, description, SettingKind.Hotkey));
+
+    private Setting<T> Declare<T>(Setting<T> setting)
+    {
+        if (setting.Key == "Enabled" || setting.Key == "Hotkey")
+            throw new InvalidOperationException($"setting key '{setting.Key}' is reserved by the framework");
+        foreach (var existing in DeclaredSettings)
+            if (existing.Key == setting.Key)
+                throw new InvalidOperationException($"duplicate setting key '{setting.Key}'");
+        setting.Order = DeclaredSettings.Count;
+        DeclaredSettings.Add(setting);
+        return setting;
+    }
+
+    public virtual void OnEnabled() { }
+    public virtual void OnDisabled() { }
+    public virtual void OnUpdate() { }
+    public virtual void OnLateUpdate() { }
+    public virtual void OnMenu(Widgets w) => w.RenderDeclared(this);
+    public virtual void OnWorldGUI() { }
+}
+
+// statics are not polymorphic, so the self-type parameter gives every subclass its own typed
+// instance for patch gating; featuremanager publishes it only after construction + binding succeed
+public abstract class Feature<TSelf> : Feature where TSelf : Feature<TSelf>
+{
+    public static TSelf Instance { get; internal set; }
+}
