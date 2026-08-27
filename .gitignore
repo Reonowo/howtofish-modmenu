@@ -3,3 +3,7 @@ obj/
 
 .superpowers/
 docs/superpowers/
+
+# has local config, so not portable
+AGENTS.md
+CLAUDE.md
