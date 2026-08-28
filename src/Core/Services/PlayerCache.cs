@@ -10,6 +10,9 @@ public sealed class PlayerInfo
     public string Name;
     public bool IsDead;
     public float Distance;
+    public bool OnBoat;
+    public Vector3 BaseVelocity;    // otherplayer.velocity verbatim: boat-RELATIVE, not world
+    public float HealthFraction;    // 0..1
 }
 
 // periodic remote-player scan shared by nametags/esp/aimbot; rescan every 0.5 s,
@@ -22,6 +25,34 @@ public static class PlayerCache
     private static float _nextScan;
 
     public static IReadOnlyList<PlayerInfo> Remote => _remote;
+
+    /// <summary>
+    /// The target's world velocity at a point on its body. Prefer this over
+    /// <see cref="PlayerInfo.BaseVelocity"/> for anything that has to hit the collider.
+    /// </summary>
+    // otherplayer.velocity is boat-RELATIVE: calculatevelocity samples position through
+    // visualboat.inversetransformpoint while aboard and then only rotates the derivative back with
+    // transformdirection - orientation is restored, the boat's own motion is not. so a player
+    // standing still on a moving deck reports zero while the collider we have to hit travels with
+    // the boat, and weapon.shoot launches at forward * projspeed inheriting nothing from it
+    public static Vector3 WorldVelocityAt(PlayerInfo info, Vector3 point)
+        => info == null ? Vector3.zero : info.BaseVelocity + BoatVelocityAt(info, point);
+
+    /// <summary>The boat half of the world velocity alone, for the debug overlay's split.</summary>
+    public static Vector3 BoatVelocityAt(PlayerInfo info, Vector3 point)
+    {
+        if (info == null || !info.OnBoat)
+            return Vector3.zero;
+        var boat = BoatManager.Boat;
+        if (boat == null)
+            return Vector3.zero;
+        // boat.velocity/angularvelocity/centerofmass, NOT hiddenphysicsrig.getpointvelocity: boat
+        // sets the rig kinematic on every client that is not the server, so the rig's velocities
+        // read zero there and the whole correction would silently vanish on exactly the machines
+        // that need it. the three boat properties are maintained in both roles.
+        // angularvelocity is already radians/second, so it feeds cross directly
+        return boat.Velocity + Vector3.Cross(boat.AngularVelocity, point - boat.CenterOfMass);
+    }
 
     public static void Tick()
     {
@@ -71,6 +102,11 @@ public static class PlayerCache
             }
             info.IsDead = info.Player.Dying != null && info.Player.Dying.IsDead;
             info.Distance = Vector3.Distance(origin, info.Transform.position);
+            var other = info.Player.Other;
+            info.OnBoat = other != null && other.OnBoat;
+            info.BaseVelocity = other != null ? other.Velocity : Vector3.zero;
+            var vitals = info.Player.Vitals;
+            info.HealthFraction = vitals != null ? Mathf.Clamp01(vitals.Health / 100f) : 1f;
         }
     }
 
