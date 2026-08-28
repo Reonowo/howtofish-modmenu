@@ -46,6 +46,14 @@ public abstract class Feature
     protected Setting<Key> HotkeySetting(string key, Key defaultValue, string description = null)
         => Declare(new Setting<Key>(key, defaultValue, description, SettingKind.Hotkey));
 
+    // a section marker is an ordinary declared setting, so it binds and persists through the
+    // existing config path (a collapsed section survives a restart) and its key flows through the
+    // duplicate-key check for free. widgets draws it as a clickable header and skips the settings
+    // that follow while it is collapsed; declaration order is still menu order, a marker just
+    // divides the existing sequence
+    protected Setting<bool> Section(string title, bool collapsedByDefault = true)
+        => Declare(new Setting<bool>(title, collapsedByDefault, "click to collapse or expand", SettingKind.Section));
+
     private Setting<T> Declare<T>(Setting<T> setting)
     {
         if (setting.Key == "Enabled" || setting.Key == "Hotkey")

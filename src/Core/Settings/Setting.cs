@@ -12,6 +12,7 @@ public enum SettingKind
     Choice,
     Color,
     Hotkey,
+    Section, // a collapsible header; persists its collapsed state like any other setting
 }
 
 public abstract class SettingBase

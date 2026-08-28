@@ -15,8 +15,16 @@ public sealed class Widgets
 
     public void RenderDeclared(Feature feature)
     {
+        var collapsed = false;
         foreach (var setting in feature.DeclaredSettings)
         {
+            if (setting.Kind == SettingKind.Section)
+            {
+                collapsed = SectionHeader((Setting<bool>)setting);
+                continue;
+            }
+            if (collapsed)
+                continue;
             switch (setting.Kind)
             {
                 case SettingKind.Toggle:
@@ -36,6 +44,20 @@ public sealed class Widgets
                     break;
             }
         }
+    }
+
+    // returns the collapsed state so the caller can skip everything up to the next marker
+    private bool SectionHeader(Setting<bool> setting)
+    {
+        var collapsed = setting.Value;
+        var glyph = collapsed ? "▶" : "▼";
+        if (GUILayout.Button(new GUIContent($"{glyph} {setting.Key}", setting.Description), MenuStyle.HeaderLabel))
+        {
+            collapsed = !collapsed;
+            setting.Value = collapsed;
+            _unsaved = true;
+        }
+        return collapsed;
     }
 
     public void Toggle(Setting<bool> setting)
