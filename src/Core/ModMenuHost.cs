@@ -16,6 +16,7 @@ public sealed class ModMenuHost : MonoBehaviour
     {
         HotkeyCapture.Tick();
         PlayerCache.Tick();
+        CreatureCache.Tick();
         MenuRenderer.CheckToggle();
         FeatureManager.Tick();
     }
