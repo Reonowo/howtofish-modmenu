@@ -23,6 +23,14 @@
     <ManagedDir>$(GameDir)\How to Fish_Data\Managed</ManagedDir>
   </PropertyGroup>
 
+  <!-- the test project lives under this directory, so the sdk's **/*.cs glob would compile it
+       (and its generated obj sources) into the plugin -->
+  <ItemGroup>
+    <Compile Remove="tests\**" />
+    <EmbeddedResource Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="BepInEx.Analyzers" Version="1.*" PrivateAssets="all" />
     <!-- pinned: the newest published package, validated against the installed 5.4.23.5 loader -->

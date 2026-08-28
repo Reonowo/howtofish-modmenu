@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net9.0</TargetFramework>
+    <AssemblyName>HowToFish.ModMenu.Tests</AssemblyName>
+    <RootNamespace>HowToFish.ModMenu.Tests</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <IsPackable>false</IsPackable>
+    <!-- override with -p:GameDir=... if the install moves; must match the plugin csproj -->
+    <GameDir Condition="'$(GameDir)' == ''">E:\SteamLibrary\steamapps\common\How to Fish\How to Fish</GameDir>
+    <ManagedDir>$(GameDir)\How to Fish_Data\Managed</ManagedDir>
+    <!-- the projectreference to the plugin makes bepinex.plugininfoprops a transitive package
+         dependency of this project too, so restore needs the same feed the plugin uses to find it -->
+    <RestoreAdditionalProjectSources>
+      https://api.nuget.org/v3/index.json;
+      https://nuget.bepinex.dev/v3/index.json;
+      https://nuget.samboy.dev/v3/index.json
+    </RestoreAdditionalProjectSources>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.*" />
+    <PackageReference Include="xunit" Version="2.*" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.*" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\HowToFish.ModMenu.csproj" />
+  </ItemGroup>
+
+  <!-- private=true, unlike the plugin's references: without the dll beside the test binary every
+       unity type fails to resolve with a misleading filenotfoundexception. only the two value-math
+       assemblies are needed at compile time; testhost.cs resolves the rest from the install -->
+  <ItemGroup>
+    <Reference Include="$(ManagedDir)\UnityEngine.dll" Private="true" />
+    <Reference Include="$(ManagedDir)\UnityEngine.CoreModule.dll" Private="true" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <AssemblyMetadata Include="GameManagedDir" Value="$(ManagedDir)" />
+  </ItemGroup>
+
+</Project>
