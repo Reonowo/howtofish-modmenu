@@ -1,0 +1,111 @@
+using HowToFish.ModMenu.Aim;
+using HowToFish.ModMenu.Core.Services;
+using UnityEngine;
+
+namespace HowToFish.ModMenu.Features.Aimbot;
+
+// engine-neutral by construction: the feature reads the game, this only draws numbers
+internal struct AimbotDebugSnapshot
+{
+    public bool Engaged;
+    public bool HasLock;
+    public string TargetName;
+    public TargetPool Pool;
+    public Vector3 AimPoint;
+    public Vector3 InterceptPoint;
+    public Vector3 Velocity;        // the world velocity the solve was given
+    public Vector3 BoatVelocity;    // its boat half; zero for creatures and off-boat players
+    public float Distance;
+    public bool HasSolution;
+    public float FlightTime;
+    public bool GateOpen;
+    public float GateErrorDegrees;
+    public float GateThresholdDegrees;
+    public Vector3 MuzzleOrigin;
+    public Vector3 MuzzleForward;
+    public Vector3 CameraForward;
+    public float WaterPlane;        // WaterHeight - 0.5, the retirement height
+    public float WaterFloor;        // plus WaterMargin
+    public float TargetClearance;   // aim point above the retirement height
+    public float LookInputMagnitude;
+    public bool BarrelClipping;
+    public bool PendingShot;
+    public RejectReason BestRejectReason;
+    public Vector3 BestRejectPoint;
+}
+
+internal static class AimbotOverlay
+{
+    private static readonly Color LockColor = new Color(1f, 0.35f, 0.35f);
+    private static readonly Color InterceptColor = new Color(1f, 0.85f, 0.25f);
+    private static readonly Color VelocityColor = new Color(0.4f, 0.85f, 1f);
+    private static readonly Color BoatColor = new Color(0.6f, 0.5f, 1f);
+    private static readonly Color MuzzleColor = new Color(0.4f, 1f, 0.5f);
+    private static readonly Color CameraColor = new Color(1f, 1f, 1f, 0.6f);
+    private static readonly Color RejectColor = new Color(0.7f, 0.7f, 0.7f);
+    private static readonly Color TextColor = new Color(0.85f, 0.95f, 1f);
+
+    internal static void Draw(in AimbotDebugSnapshot snapshot)
+    {
+        DrawWorld(snapshot);
+        global::HowToFish.ModMenu.UI.Draw.Label(TextAnchorPoint(), BuildText(snapshot), TextColor);
+    }
+
+    private static void DrawWorld(in AimbotDebugSnapshot snapshot)
+    {
+        if (snapshot.BestRejectReason != RejectReason.None
+            && GameContext.WorldToScreen(snapshot.BestRejectPoint, out var rejected))
+            global::HowToFish.ModMenu.UI.Draw.Box(new Rect(rejected.x - 6f, rejected.y - 6f, 12f, 12f), RejectColor);
+
+        // muzzle forward against camera forward makes rig divergence visible: the solve is from
+        // the muzzle, the steer is of the camera, and the gap between these two is the parallax
+        if (GameContext.WorldToScreen(snapshot.MuzzleOrigin, out var muzzle))
+        {
+            if (GameContext.WorldToScreen(snapshot.MuzzleOrigin + snapshot.MuzzleForward * 3f, out var along))
+                global::HowToFish.ModMenu.UI.Draw.Line(muzzle, along, MuzzleColor);
+            if (GameContext.WorldToScreen(snapshot.MuzzleOrigin + snapshot.CameraForward * 3f, out var eye))
+                global::HowToFish.ModMenu.UI.Draw.Line(muzzle, eye, CameraColor);
+        }
+
+        if (!snapshot.HasLock || !GameContext.WorldToScreen(snapshot.AimPoint, out var aim))
+            return;
+
+        var half = Mathf.Clamp(220f / Mathf.Max(snapshot.Distance, 1f), 8f, 90f);
+        global::HowToFish.ModMenu.UI.Draw.Box(new Rect(aim.x - half, aim.y - half, half * 2f, half * 2f), LockColor);
+
+        // lead and drop are visible as the gap between these two points
+        if (snapshot.HasSolution && GameContext.WorldToScreen(snapshot.InterceptPoint, out var intercept))
+            global::HowToFish.ModMenu.UI.Draw.Line(aim, intercept, InterceptColor);
+
+        // the velocity split is the thing most worth eyeballing on a boat: those two summing
+        // correctly is what the whole boat correction rests on
+        if (GameContext.WorldToScreen(snapshot.AimPoint + snapshot.Velocity, out var velocityTip))
+            global::HowToFish.ModMenu.UI.Draw.Line(aim, velocityTip, VelocityColor);
+        if (snapshot.BoatVelocity.sqrMagnitude > 1e-6f
+            && GameContext.WorldToScreen(snapshot.AimPoint + snapshot.BoatVelocity, out var boatTip))
+            global::HowToFish.ModMenu.UI.Draw.Line(aim, boatTip, BoatColor);
+    }
+
+    private static string BuildText(in AimbotDebugSnapshot snapshot)
+    {
+        if (!snapshot.Engaged)
+            return "aimbot: not engaged";
+
+        var lockLine = snapshot.HasLock
+            ? $"lock: {snapshot.TargetName} [{snapshot.Pool}] {snapshot.Distance:0.0} m"
+            : $"lock: none   best reject: {snapshot.BestRejectReason}";
+        var flight = snapshot.HasSolution ? $"{snapshot.FlightTime:0.000} s" : "no solution";
+        var gate = snapshot.GateOpen ? "OPEN" : "shut";
+
+        return string.Join("\n", new[]
+        {
+            lockLine,
+            $"flight: {flight}   gate: {gate} {snapshot.GateErrorDegrees:0.00} / {snapshot.GateThresholdDegrees:0.00} deg",
+            $"water: plane {snapshot.WaterPlane:0.00}  floor {snapshot.WaterFloor:0.00}  clearance {snapshot.TargetClearance:0.00}",
+            $"vel: {snapshot.Velocity.magnitude:0.00} m/s  (boat {snapshot.BoatVelocity.magnitude:0.00} m/s)",
+            $"look: {snapshot.LookInputMagnitude:0.000}   barrel clipping: {(snapshot.BarrelClipping ? "yes" : "no")}   pending shot: {(snapshot.PendingShot ? "yes" : "no")}",
+        });
+    }
+
+    private static Vector2 TextAnchorPoint() => new Vector2(Screen.width * 0.5f, Screen.height - 110f);
+}
