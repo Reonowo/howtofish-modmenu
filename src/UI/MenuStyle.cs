@@ -32,6 +32,7 @@ public static class MenuStyle
     public static GUIStyle HeaderLabel { get; private set; }
     public static GUIStyle HotkeyChip { get; private set; }
     public static GUIStyle TabButton { get; private set; }
+    public static GUIStyle PickerRow { get; private set; }
     public static GUIStyle FeatureBox { get; private set; }
 
     public static GUISkin Skin
@@ -117,6 +118,15 @@ public static class MenuStyle
         TabButton.onNormal.background = accentDim;
         TabButton.onNormal.textColor = Palette.Text;
         TabButton.onHover.background = accent;
+
+        // styleinteractive deliberately gives every interactive style the SAME background in its
+        // normal and on states, so a toggle drawn with gui.skin.button renders a selected row
+        // identically to an unselected one - no pressed look at all. tabbutton above already had to
+        // override that; a list row needs it for the same reason
+        PickerRow = new GUIStyle(_skin.button);
+        PickerRow.onNormal.background = accentDim;
+        PickerRow.onNormal.textColor = Palette.Text;
+        PickerRow.onHover.background = accent;
 
         FeatureBox = new GUIStyle(_skin.box)
         {
