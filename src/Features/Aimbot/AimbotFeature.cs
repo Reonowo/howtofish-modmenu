@@ -90,7 +90,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         _holdFireUntilSettled = Toggle("HoldFireUntilSettled", true, "block shots until the muzzle is on the solution");
         _silentAim = Choice("SilentAim", SilentAimMode.Off, "when shots are corrected without moving the view");
         _silentKey = HotkeySetting("SilentKey", Bind.FromKey(Key.V), "hold this while SilentAim is HoldKey");
-        _silentShotKey = HotkeySetting("SilentShotKey", Bind.None, "press to fire one corrected shot");
+        _silentShotKey = HotkeySetting("SilentShotKey", Bind.None, "hold to fire corrected shots at the weapon's fire rate");
         _showDebug = Toggle("ShowDebug", false, "draw the solver's working in the world");
 
         Section("Advanced");
@@ -127,10 +127,16 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     // flag doing both, which is exactly what silent aim has to separate
     private bool _engaged;
     private bool _steer;
-    // the press is read once per frame and latched, because it acts at three points: as an
-    // engagement source, as a scan trigger, and as a shot request. three independent reads of
-    // wasPressedThisFrame would be three chances to disagree with each other
+    // the key is read once per frame and latched, because it acts at four points: as an engagement
+    // source, as an arming source, as a shot request, and as a scan trigger. independent polls
+    // would be independent chances to disagree with each other. the first three want the LEVEL -
+    // that is what makes a held key repeat - and only the fourth wants the edge
     private bool _silentShotRequested;
+    // the edge of the same key, with exactly two readers: the scan-interval override below, which
+    // level-triggered would force a full buildcandidates scan every frame the key is held with
+    // nothing locked, and shouldrecord, which keeps a hold's steady-state refusals out of the
+    // last-shot report. never an engagement, arming or shot source
+    private bool _silentShotPressed;
     // recorded rather than inferred from cooldown: no cooldown prefixes weapon.hascooldown() and
     // forces it false, so with that feature on, "the weapon is on cooldown now, therefore it
     // already fired" is wrong and one press would yield two shots and two ammo decrements
@@ -204,6 +210,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         _engaged = false;
         _steer = false;
         _silentShotRequested = false;
+        _silentShotPressed = false;
         _shotFiredThisFrame = false;
         // the overlay's last-shot line would otherwise survive a disable and re-enable, showing a
         // result from before the feature was switched off with nothing to mark it stale
@@ -216,11 +223,11 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     {
         if (!_showDebug.Value)
             return;
-        // the last-shot report outlives engagement on purpose. a press-to-fire refusal with
-        // sustained silent mode off engages the pipeline for exactly one frame, so a report that
-        // died with _engaged would be readable for about ten milliseconds. seeding it here rather
-        // than in capturedebug also covers the refusals recorded on the early-return paths, which
-        // never reach capturedebug at all
+        // the last-shot report outlives engagement on purpose. a tap with sustained silent mode
+        // off engages the pipeline for exactly one frame, so a report that died with _engaged
+        // would be readable for about ten milliseconds. seeding it here rather than in
+        // capturedebug also covers the refusals recorded on the early-return paths, which never
+        // reach capturedebug at all
         _debug.LastShotOutcome = _lastShotOutcome;
         _debug.LastShotRedirectDegrees = _lastShotRedirectDegrees;
         AimbotOverlay.Draw(_debug);
@@ -232,6 +239,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         _engaged = false;
         _steer = false;
         _silentShotRequested = false;
+        _silentShotPressed = false;
         _shotFiredThisFrame = false;
         _debug = default;
 
@@ -244,9 +252,25 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             DropLock();
             return;
         }
-        // read before the engagement gate, because the press is an engagement source in its own
-        // right: it must be able to engage a pipeline that neither activation nor hold-arm would
-        _silentShotRequested = !HotkeyCapture.SuppressThisFrame && KeyPoll.WasPressed(_silentShotKey.Value);
+        // read before the engagement gate, because the key is an engagement source in its own
+        // right: it must be able to engage a pipeline that neither activation nor hold-arm would.
+        // suppressthisframe only actually covers the edge poll below: it is active||capturedthisframe,
+        // and capturedthisframe is cleared at the top of the next tick, so it is true for exactly
+        // the capture frame. waspressed consumes its edge on that one frame and never recurs, so
+        // the guard is sufficient for it - but ispressed stays true for every later frame the key
+        // is physically down, which the guard does nothing about. what actually covers the level
+        // poll is the menurenderer.isopen check above: rebinding is reachable only through
+        // widgets.hotkeybutton, which draws only while the menu window is open, so this method has
+        // already returned on every frame suppressthisframe could be true. the one gap is the
+        // frame the menu is closed - modmenuhost.update runs menurenderer.checktoggle before
+        // featuremanager.tick, so isopen is already false here while the key may still be held
+        // from the closing press. that window is accepted rather than closed here; the smoke
+        // checklist has the row that exercises it
+        // both read false while the key is unbound: keypoll falls through mouse == none to
+        // ispressed(key.none), which returns false at its own guard
+        var silentKeyLive = !HotkeyCapture.SuppressThisFrame;
+        _silentShotRequested = silentKeyLive && KeyPoll.IsPressed(_silentShotKey.Value);
+        _silentShotPressed = silentKeyLive && KeyPoll.WasPressed(_silentShotKey.Value);
 
         var player = GameContext.LocalPlayer;
         var camera = player.Camera;
@@ -266,9 +290,9 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             return;
         }
         _engaged = true;
-        // the camera half. silentfreescamera covers the SUSTAINED armed case only - a press lasts
-        // one frame, and suspending an actively steering aimbot for one frame would read as a
-        // hitch rather than as stillness, which is the opposite of the intent
+        // the camera half. silentfreescamera covers the SUSTAINED armed case only, because that
+        // mode is about the camera - the shot key is not. suspending steering because someone is
+        // firing silently would fight the very correction the shot depends on
         _steer = mainActivation && !(silentArmed && _silentFreesCamera.Value);
 
         ResolveMuzzle(camera);
@@ -292,9 +316,12 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         MaintainLock(context, speed, gravity, ceiling, maxRange, waterFloor);
         if (!HasLock)
         {
-            // a single-frame press must not be swallowed by the scan interval, so it can acquire
-            // from cold rather than waiting up to scaninterval seconds for its own shot
-            if (_silentShotRequested)
+            // a press must not be swallowed by the scan interval, so it can acquire from cold
+            // rather than waiting up to scaninterval seconds for its own shot. the EDGE, not the
+            // level: zeroing the clock every frame the key is held with nothing locked would force
+            // a full buildcandidates scan per frame, which is the one real performance regression
+            // this change had available and the only reason the flag split exists at all
+            if (_silentShotPressed)
                 _nextScanTime = 0f;
             TryAcquire(context, speed, gravity, ceiling, maxRange, waterFloor);
         }
@@ -667,8 +694,9 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     // and engagednow is true we lock and solve while contributing nothing to the view, which is
     // the whole of what silent aim asks the camera for.
     //
-    // _steer deliberately does not mention the press request: a press lasts one frame, and
-    // suspending an actively steering aimbot for one frame is a visible hitch, not a still view
+    // _steer deliberately does not mention the shot request: suspending an actively steering
+    // aimbot for as long as the shot key is held would fight the correction it exists to make,
+    // not preserve a still view
     internal bool SteerActiveNow()
     {
         if (!_steer || !GameContext.IsInGame || MenuRenderer.IsOpen)
@@ -745,8 +773,8 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         }
     }
 
-    // the hold-armed mode and the one-frame press are the same thing from the shot's point of
-    // view: both mean "this shot is ours to bend"
+    // the hold-armed mode and the shot request are the same thing from the shot's point of view:
+    // both mean "this shot is ours to bend"
     private bool SilentActiveFor(Weapon weapon)
         => EvaluateSilentArmed(weapon) || _silentShotRequested;
 
@@ -779,7 +807,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
 
     // makes behaviour uniform across weapons: the game's own _queuedShoot already does this for
     // most of them, but a weapon with _noQueueingShots would otherwise eat the click outright.
-    // returns whether shoot() was actually invoked, because the press-to-fire path needs that as a
+    // returns whether shoot() was actually invoked, because the shot-request path needs that as a
     // recorded fact - no cooldown prefixes hascooldown() and forces it false, so "the weapon is on
     // cooldown now, therefore something already fired" is wrong whenever that feature is on
     private bool ReleasePendingShot()
@@ -805,17 +833,29 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         return true;
     }
 
-    // one shot per press; holding the key does not repeat. recoil, knockback and the ammo
-    // decrement all happen because shoot() does its normal job
+    // holding the key repeats. no rate logic here on purpose: shoot() is attempted once per frame
+    // and returns at its own guard unless the weapon is ready, exactly as weapon.update's own
+    // full-auto branch does, so the cadence is _timeBetweenShots including attachment modifiers,
+    // the shoot-anim lockout, the ammo decrement and the auto-reload at zero, all for free.
+    // _fullAuto is deliberately not consulted - it restricts the human, not the mechanism - so a
+    // semi-auto repeats at its own rate, which is visibly superhuman and accepted
     private void TrySilentShot()
     {
         if (!_silentShotRequested)
             return;
         var weapon = _weapon;
         var hasSolution = weapon != null && _solution.HasSolution;
+        // hoisted out of the initialiser because it also gates the raycast below. mirrors shoot()'s
+        // own guard exactly, so a request cannot invent a shot the game would have refused
+        var weaponBusy = weapon != null
+            && (weapon.HasCooldown() || weapon._isReloading || weapon.Ammo == 0);
         // gunclippingray dereferences four things unconditionally, and resolvemuzzle tolerates two
-        // of them being null, so the components are tested before the ray rather than after
-        var canTestClipping = weapon != null && CanTestClipping(weapon);
+        // of them being null, so the components are tested before the ray rather than after.
+        // decideshot refuses on nolock and weaponbusy before it reads either componentspresent or
+        // barrelclipping, so on those frames both are unreachable and reporting them as false
+        // cannot change a decision - it only deletes a real physics.raycast from the large majority
+        // of the frames a held key produces
+        var canTestClipping = HasLock && !weaponBusy && weapon != null && CanTestClipping(weapon);
         var inputs = new SilentShotInputs
         {
             HasWeapon = weapon != null,
@@ -825,23 +865,24 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
                 ? SilentAim.RedirectDegrees(MuzzleForward(weapon), _solution.LaunchDirection)
                 : 0f,
             MaxRedirectDegrees = _silentMaxRedirect.Value,
-            // mirrors shoot()'s own guard exactly, so a press cannot invent a shot the game would
-            // have refused. it stays in the conjunction even though hascooldown() is the patched
-            // method, because it still mirrors the guard - it is just no longer load-bearing for
-            // the double-fire case, which alreadyfiredthisframe now carries
-            WeaponBusy = weapon != null
-                && (weapon.HasCooldown() || weapon._isReloading || weapon.Ammo == 0),
+            // still in the struct even though hascooldown() is the patched method, because it
+            // still mirrors shoot()'s guard - it is just no longer load-bearing for the double-fire
+            // case, which alreadyfiredthisframe now carries
+            WeaponBusy = weaponBusy,
             AlreadyFiredThisFrame = _shotFiredThisFrame,
             ComponentsPresent = canTestClipping,
             // a clipping shot resolves instantly along firepoint.forward and then discards the
-            // projectile, so a press would burn a round on something no redirect can reach
+            // projectile, so firing here would burn a round on something no redirect can reach
             BarrelClipping = canTestClipping && weapon.GunClippingRay().transform != null,
         };
         var outcome = SilentAim.DecideShot(inputs);
         if (outcome != SilentShotOutcome.Corrected)
         {
-            // no wasted round, and the overlay reports which condition it was
-            RecordShotOutcome(outcome, inputs.RedirectDegrees);
+            // no wasted round, and the overlay reports which condition it was - except for the two
+            // refusals that are a held key's expected steady state rather than information, which
+            // report on the edge frame only and otherwise leave the previous result standing
+            if (SilentAim.ShouldRecord(outcome, _silentShotPressed))
+                RecordShotOutcome(outcome, inputs.RedirectDegrees);
             return;
         }
         // not a second firing path: shoot() re-enters our own prefix, which arms the latch and
