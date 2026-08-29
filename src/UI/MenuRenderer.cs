@@ -189,6 +189,13 @@ public static class MenuRenderer
     private static void DrawFooter()
     {
         GUILayout.FlexibleSpace();
+        // menu-wide, not spawner-local: the shared harmony prefixes are what keep return and '.'
+        // out of the game while a text field has focus, and nothing else in the ui would ever show
+        // that they failed to apply - a holder has no feature row to grey out
+        var sharedFault = FeatureManager.SharedPatchFault;
+        if (sharedFault != null)
+            GUILayout.Label($"key interception inactive ({sharedFault}) - Return may open the game's chat and '.' may toggle decals while typing",
+                MenuStyle.ErrorLabel);
         GUILayout.BeginHorizontal();
         GUILayout.Label("menu key", MenuStyle.DimLabel, GUILayout.Width(60f));
         _widgets.HotkeyButton(_toggleKey);
