@@ -26,5 +26,7 @@ public class UnityHostTests
         // this is why aimmath exists: the two conversions aim code wants most are ecalls
         Assert.Throws<SecurityException>(() => Quaternion.Euler(10f, 20f, 30f));
         Assert.Throws<SecurityException>(() => Quaternion.LookRotation(Vector3.forward));
+        // and this is why silentaim.redirect is rodrigues by hand rather than one call
+        Assert.Throws<SecurityException>(() => Quaternion.FromToRotation(Vector3.forward, Vector3.up));
     }
 }
