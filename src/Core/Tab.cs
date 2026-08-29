@@ -5,5 +5,6 @@ public enum Tab
     Aimbot,
     Visuals,
     Player,
+    Spawn,
     Misc,
 }
