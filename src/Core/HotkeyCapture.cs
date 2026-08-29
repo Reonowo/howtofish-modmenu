@@ -7,15 +7,19 @@ namespace HowToFish.ModMenu.Core;
 // and the captured press is consumed for the whole frame
 public static class HotkeyCapture
 {
-    private static Setting<Key> _target;
+    // left and right are excluded from binding entirely - the game owns them
+    private static readonly MouseButton[] BindableMouseButtons =
+        { MouseButton.Middle, MouseButton.Forward, MouseButton.Back };
+
+    private static Setting<Bind> _target;
 
     public static bool Active => _target != null;
     public static bool CapturedThisFrame { get; private set; }
     public static bool SuppressThisFrame => Active || CapturedThisFrame;
 
-    public static bool IsCapturing(Setting<Key> setting) => ReferenceEquals(_target, setting);
+    public static bool IsCapturing(Setting<Bind> setting) => ReferenceEquals(_target, setting);
 
-    public static void Begin(Setting<Key> setting) => _target = setting;
+    public static void Begin(Setting<Bind> setting) => _target = setting;
 
     public static void Cancel() => _target = null;
 
@@ -25,31 +29,42 @@ public static class HotkeyCapture
         CapturedThisFrame = false;
         if (_target == null)
             return;
+        // not an early return on a null keyboard: a rig with only a mouse must still be able to
+        // bind one of the three side buttons
         var keyboard = Keyboard.current;
-        if (keyboard == null)
-            return;
-        if (keyboard.escapeKey.wasPressedThisFrame)
+        if (keyboard != null)
         {
-            Assign(Key.None);  // escape clears the binding
-            return;
+            if (keyboard.escapeKey.wasPressedThisFrame)
+            {
+                Assign(Bind.None);  // escape clears the binding
+                return;
+            }
+            foreach (var control in keyboard.allKeys)
+            {
+                if (!control.wasPressedThisFrame)
+                    continue;
+                var key = control.keyCode;
+                if (key == Key.None || key == Key.Escape)
+                    continue;
+                Assign(Bind.FromKey(key));
+                return;
+            }
         }
-        foreach (var control in keyboard.allKeys)
+        foreach (var button in BindableMouseButtons)
         {
-            if (!control.wasPressedThisFrame)
+            var control = KeyPoll.MouseButtonControl(button);
+            if (control == null || !control.wasPressedThisFrame)
                 continue;
-            var key = control.keyCode;
-            if (key == Key.None || key == Key.Escape)
-                continue;
-            Assign(key);
+            Assign(Bind.FromMouse(button));
             return;
         }
     }
 
-    private static void Assign(Key key)
+    private static void Assign(Bind bind)
     {
         try
         {
-            _target.Value = key;
+            _target.Value = bind;
             FeatureManager.SaveConfig();  // auto-save is off, so persist the rebind explicitly
         }
         catch (System.Exception e)

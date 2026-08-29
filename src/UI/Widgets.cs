@@ -2,7 +2,6 @@ using System;
 using HowToFish.ModMenu.Core;
 using HowToFish.ModMenu.Core.Settings;
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace HowToFish.ModMenu.UI;
 
@@ -40,7 +39,7 @@ public sealed class Widgets
                     ColorRow((Setting<Color>)setting);
                     break;
                 case SettingKind.Hotkey:
-                    HotkeyRow(setting.Key, (Setting<Key>)setting);
+                    HotkeyRow(setting.Key, (Setting<Bind>)setting);
                     break;
             }
         }
@@ -130,7 +129,7 @@ public sealed class Widgets
         }
     }
 
-    public void HotkeyRow(string label, Setting<Key> setting)
+    public void HotkeyRow(string label, Setting<Bind> setting)
     {
         GUILayout.BeginHorizontal();
         GUILayout.Label(new GUIContent(label, setting.Description), GUILayout.Width(140f));
@@ -139,12 +138,14 @@ public sealed class Widgets
         GUILayout.EndHorizontal();
     }
 
-    // captures the next key via inputsystem after click; escape clears the binding
-    public void HotkeyButton(Setting<Key> setting)
+    // captures the next key or bindable mouse button via inputsystem after click; escape clears the binding
+    public void HotkeyButton(Setting<Bind> setting)
     {
         var capturing = HotkeyCapture.IsCapturing(setting);
-        var label = capturing ? "press a key" : setting.Value == Key.None ? "unbound" : setting.Value.ToString();
-        if (GUILayout.Button(label, MenuStyle.HotkeyChip, GUILayout.Width(96f)))
+        var bind = setting.Value;
+        var label = capturing ? "press a key" : bind.IsBound ? bind.ToString() : "unbound";
+        // widened from 96: the longest key names ("Key.NumpadMultiply") do not fit a narrower chip
+        if (GUILayout.Button(label, MenuStyle.HotkeyChip, GUILayout.Width(150f)))
         {
             if (capturing)
                 HotkeyCapture.Cancel();

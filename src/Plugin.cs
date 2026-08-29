@@ -16,6 +16,9 @@ public class Plugin : BaseUnityPlugin
         Logger = base.Logger;
         try
         {
+            // must precede every bind: setting<bind> reaches configfile.bind through the open
+            // generic, which has no per-type branch, so an unregistered converter throws there
+            Bind.RegisterConverter();
             // bepinex writes the whole cfg on every entry set by default, which makes a slider
             // drag one disk write per frame; the mod saves at explicit commit points instead
             Config.SaveOnConfigSet = false;

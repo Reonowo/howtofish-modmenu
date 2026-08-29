@@ -424,9 +424,9 @@ public static class FeatureManager
         {
             if (entry.Fault != null)
                 continue;
-            var key = entry.Feature.Hotkey.Value;
+            var bind = entry.Feature.Hotkey.Value;
             // framework hotkeys are toggle-only: they flip enabled, nothing else
-            if (key != UnityEngine.InputSystem.Key.None && KeyPoll.WasPressed(key))
+            if (bind.IsBound && KeyPoll.WasPressed(bind))
                 SetEnabled(entry.Feature, !entry.Feature.IsEnabled);
         }
     }

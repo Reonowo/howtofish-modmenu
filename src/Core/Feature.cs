@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using HowToFish.ModMenu.Core.Settings;
 using HowToFish.ModMenu.UI;
 using UnityEngine;
-using UnityEngine.InputSystem;
 
 namespace HowToFish.ModMenu.Core;
 
@@ -17,7 +16,7 @@ public abstract class Feature
 
     // created by the base for every feature; bound by featuremanager, mutated only via setenabled
     public Setting<bool> Enabled { get; }
-    public Setting<Key> Hotkey { get; }
+    public Setting<Bind> Hotkey { get; }
 
     // runtime enabled state; only featuremanager.setenabled writes this
     public bool IsEnabled { get; internal set; }
@@ -27,7 +26,7 @@ public abstract class Feature
     protected Feature()
     {
         Enabled = new Setting<bool>("Enabled", false, "enable this feature", SettingKind.None);
-        Hotkey = new Setting<Key>("Hotkey", Key.None, "toggle hotkey (None = unbound)", SettingKind.Hotkey);
+        Hotkey = new Setting<Bind>("Hotkey", Bind.None, "toggle hotkey (None = unbound)", SettingKind.Hotkey);
     }
 
     protected Setting<bool> Toggle(string key, bool defaultValue, string description = null)
@@ -43,8 +42,8 @@ public abstract class Feature
     protected Setting<Color> ColorSetting(string key, Color defaultValue, string description = null)
         => Declare(new Setting<Color>(key, defaultValue, description, SettingKind.Color));
 
-    protected Setting<Key> HotkeySetting(string key, Key defaultValue, string description = null)
-        => Declare(new Setting<Key>(key, defaultValue, description, SettingKind.Hotkey));
+    protected Setting<Bind> HotkeySetting(string key, Bind defaultValue, string description = null)
+        => Declare(new Setting<Bind>(key, defaultValue, description, SettingKind.Hotkey));
 
     // a section marker is an ordinary declared setting, so it binds and persists through the
     // existing config path (a collapsed section survives a restart) and its key flows through the

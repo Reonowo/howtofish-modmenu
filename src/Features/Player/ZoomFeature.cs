@@ -11,14 +11,14 @@ public sealed class ZoomFeature : Feature<ZoomFeature>
     public override Tab Tab => Tab.Player;
     public override string Description => "hold a key to zoom the camera";
 
-    private readonly Setting<Key> _holdKey;
+    private readonly Setting<Bind> _holdKey;
     private readonly Setting<float> _zoomFov;
     private bool _zooming;
 
     public ZoomFeature()
     {
         // hold behavior is feature-local: the framework hotkey stays toggle-only
-        _holdKey = HotkeySetting("HoldKey", Key.C, "hold to zoom");
+        _holdKey = HotkeySetting("HoldKey", Bind.FromKey(Key.C), "hold to zoom");
         _zoomFov = Slider("ZoomFov", 30f, 5f, 60f, "field of view while zooming");
     }
 

@@ -16,7 +16,7 @@ public static class MenuRenderer
 
     private static readonly Tab[] TabValues = (Tab[])Enum.GetValues(typeof(Tab));
 
-    private static Setting<Key> _toggleKey;
+    private static Setting<Bind> _toggleKey;
     private static Setting<Vector2> _windowPos;
     private static Rect _windowRect = new Rect(120f, 120f, WindowWidth, WindowHeight);
     private static bool _positionDirty;
@@ -28,7 +28,7 @@ public static class MenuRenderer
 
     public static void Init(ConfigFile config)
     {
-        _toggleKey = new Setting<Key>("ToggleKey", Key.Insert, "opens and closes the mod menu", SettingKind.Hotkey);
+        _toggleKey = new Setting<Bind>("ToggleKey", Bind.FromKey(Key.Insert), "opens and closes the mod menu", SettingKind.Hotkey);
         _windowPos = new Setting<Vector2>("WindowPos", new Vector2(120f, 120f), "persisted menu window position", SettingKind.None);
         _toggleKey.Bind(config, "Menu");
         _windowPos.Bind(config, "Menu");

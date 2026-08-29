@@ -29,11 +29,12 @@
   </ItemGroup>
 
   <!-- private=true, unlike the plugin's references: without the dll beside the test binary every
-       unity type fails to resolve with a misleading filenotfoundexception. only the two value-math
-       assemblies are needed at compile time; testhost.cs resolves the rest from the install -->
+       unity type fails to resolve with a misleading filenotfoundexception. only the three assemblies
+       below are needed at compile time; testhost.cs resolves the rest from the install -->
   <ItemGroup>
     <Reference Include="$(ManagedDir)\UnityEngine.dll" Private="true" />
     <Reference Include="$(ManagedDir)\UnityEngine.CoreModule.dll" Private="true" />
+    <Reference Include="$(ManagedDir)\Unity.InputSystem.dll" Private="true" />
   </ItemGroup>
 
   <ItemGroup>
