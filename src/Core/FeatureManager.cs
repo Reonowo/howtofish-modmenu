@@ -55,6 +55,7 @@ public static class FeatureManager
         BindSettings();
         PublishInstances();
         ApplyPatches();
+        ApplySharedPatches();
         _config.SettingChanged += OnSettingChanged;
         _config.ConfigReloaded += OnConfigReloaded;
         // activation is NOT done here: plugin.awake calls activatepersisted once the frame loop
@@ -226,10 +227,7 @@ public static class FeatureManager
             // references a game type that no longer exists — that must fault one feature, not init
             try
             {
-                var patchClasses = new List<Type>();
-                foreach (var nested in entry.Type.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
-                    if (nested.GetCustomAttributes(typeof(HarmonyPatch), false).Length > 0)
-                        patchClasses.Add(nested);
+                var patchClasses = DiscoverPatchClasses(entry.Type);
                 if (patchClasses.Count == 0)
                     continue;
 
@@ -257,6 +255,71 @@ public static class FeatureManager
                 }
                 Fail(entry, "patch", e);
                 SetTypedInstance(entry.Type, null);
+            }
+        }
+    }
+
+    // nested-[harmonypatch] discovery shared by applypatches and applysharedpatches. callers must
+    // keep this inside their own try: materializing the attribute can throw a load error, and that
+    // must fault the one owner (feature or holder) being scanned, not init
+    private static List<Type> DiscoverPatchClasses(Type owner)
+    {
+        var patchClasses = new List<Type>();
+        foreach (var nested in owner.GetNestedTypes(BindingFlags.Public | BindingFlags.NonPublic))
+            if (nested.GetCustomAttributes(typeof(HarmonyPatch), false).Length > 0)
+                patchClasses.Add(nested);
+        return patchClasses;
+    }
+
+    // menu-wide patches that no feature owns. applypatches only ever discovers classes nested
+    // inside a feature, so a standalone patch class compiles, deploys and silently does nothing;
+    // holders listed here get the same discovery, the same per-holder rollback and their own
+    // harmony id. their bodies must gate on menu state, never on a feature's isenabled - that is
+    // the whole point of not nesting them in a feature whose startup could fault
+    internal static readonly Type[] SharedPatchHolders = { typeof(UI.LegacyInputPatches) };
+
+    private static readonly List<string> _sharedPatchFaults = new List<string>();
+
+    // null while every shared holder applied. a faulted FEATURE greys out its own row with its
+    // error, but a shared holder has no row, so without this a failed holder is visible only in the
+    // bepinex log - the menu would go on offering a text field while return silently opened the
+    // game's chat box. the menu footer renders this so the loss is stated rather than discovered
+    public static string SharedPatchFault
+        => _sharedPatchFaults.Count == 0 ? null : string.Join("; ", _sharedPatchFaults.ToArray());
+
+    private static void ApplySharedPatches()
+    {
+        _sharedPatchFaults.Clear();
+        foreach (var holder in SharedPatchHolders)
+        {
+            Harmony harmony = null;
+            try
+            {
+                var patchClasses = DiscoverPatchClasses(holder);
+                if (patchClasses.Count == 0)
+                    continue;
+                harmony = new Harmony("howtofish.modmenu.shared." + holder.FullName);
+                foreach (var patchClass in patchClasses)
+                    harmony.CreateClassProcessor(patchClass).Patch();
+            }
+            catch (Exception e)
+            {
+                // there is no feature row to grey out here, so a failed holder rolls back, records
+                // the fault for sharedpatchfault and lets startup continue: the menu still works,
+                // one protection short, and the footer says so instead of failing open in silence
+                if (harmony != null)
+                {
+                    try
+                    {
+                        harmony.UnpatchSelf();
+                    }
+                    catch (Exception rollback)
+                    {
+                        Log.LogError($"shared patch rollback for '{holder.Name}' failed\n{rollback}");
+                    }
+                }
+                _sharedPatchFaults.Add($"{holder.Name}: {e.Message}");
+                Log.LogError($"shared patch holder '{holder.Name}' failed\n{e}");
             }
         }
     }
