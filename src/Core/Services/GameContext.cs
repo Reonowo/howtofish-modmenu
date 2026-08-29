@@ -8,9 +8,11 @@ namespace HowToFish.ModMenu.Core.Services;
 public static class GameContext
 {
     private const float MouseLockWarningThrottleSeconds = 5f;
+    private const float InputWarningThrottleSeconds = 5f;
 
     private static Camera _camera;
     private static float _nextMouseLockWarning;
+    private static float _nextInputWarning;
 
     public static Player LocalPlayer
     {
@@ -74,6 +76,66 @@ public static class GameContext
                 return;
             _nextMouseLockWarning = Time.unscaledTime + MouseLockWarningThrottleSeconds;
             Plugin.Logger.LogWarning($"togglemouse failed: {e.Message}");
+        }
+    }
+
+    // the game's own playerinput component. gameinfo.input dereferences a static instance the game
+    // never null-checks (gameinfo.cs:150), so this is guarded and throttled exactly like
+    // setgamemouselocked above.
+    // the two calls are asymmetric: deactivateinput disables only playerinput's CURRENT action map,
+    // while activateinput re-enables that map (or switches to the default one when there is none).
+    // that asymmetry is why the arming read below is isgameplayinputenabled and not inputisactive
+    public static void SetGameplayInputEnabled(bool enabled)
+    {
+        try
+        {
+            var input = GameInfo.Input;
+            if (input == null)
+                return;
+            if (enabled)
+                input.ActivateInput();
+            else
+                input.DeactivateInput();
+        }
+        catch (Exception e)
+        {
+            // inputblocker re-asserts this every frame the menu is open, so throttle the warning
+            if (Time.unscaledTime < _nextInputWarning)
+                return;
+            _nextInputWarning = Time.unscaledTime + InputWarningThrottleSeconds;
+            Plugin.Logger.LogWarning($"gameplay input toggle failed: {e.Message}");
+        }
+    }
+
+    // whether the gameplay action map is ENABLED right now. deliberately not playerinput's
+    // inputisactive flag, which answers a different question and diverges from this one in both
+    // directions:
+    //   - our own deactivateinput() clears inputisactive every frame the menu is open, so an
+    //     inputisactive read is false for a reason that has nothing to do with the game
+    //   - the shipped rebind ui disables the whole action map for the length of an interactive
+    //     rebind and re-enables it in its cleanup (rebindactionui.cs:297-299 and :344-353) without
+    //     ever touching inputisactive. reading inputisactive there reports live input while the map
+    //     is off, so the menu would "restore" input in the middle of a rebind and fire gameplay
+    //     actions from the very keypress the user is trying to bind
+    // reading the map instead is correct in both, and it also self-heals: when a rebind finishes
+    // while the menu is still open, enforce sees the map enabled again and re-arms the restore.
+    // nothing in assembly-csharp reads inputisactive, so leaving it false while the map is enabled
+    // is inert. false also covers gameinfo._instance not existing yet, e.g. at the game's own main
+    // menu before a level has loaded
+    public static bool IsGameplayInputEnabled
+    {
+        get
+        {
+            try
+            {
+                var input = GameInfo.Input;
+                var map = input != null ? input.currentActionMap : null;
+                return map != null && map.enabled;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
     }
 }
