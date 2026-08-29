@@ -17,6 +17,14 @@ public enum ActivationMode
     WhileAds,
 }
 
+public enum SilentAimMode
+{
+    Off,
+    HoldKey,
+    Always,
+    WhileAds,
+}
+
 public sealed class AimbotFeature : Feature<AimbotFeature>
 {
     public override string Name => "Aimbot";
@@ -31,7 +39,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
 
     // declaration order is menu order: engagement rules up front, the rest behind Advanced
     private readonly Setting<ActivationMode> _activation;
-    private readonly Setting<Key> _aimKey;
+    private readonly Setting<Bind> _aimKey;
     private readonly Setting<bool> _targetPlayers;
     private readonly Setting<bool> _targetCreatures;
     private readonly Setting<AimStyle> _aimStyle;
@@ -42,6 +50,9 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     private readonly Setting<bool> _requireVisible;
     private readonly Setting<float> _aimHeightOffset;
     private readonly Setting<bool> _holdFireUntilSettled;
+    private readonly Setting<SilentAimMode> _silentAim;
+    private readonly Setting<Bind> _silentKey;
+    private readonly Setting<Bind> _silentShotKey;
     private readonly Setting<bool> _showDebug;
 
     private readonly Setting<float> _maxTurnSpeed;
@@ -57,11 +68,14 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     private readonly Setting<float> _gateFraction;
     private readonly Setting<float> _pendingShotWindow;
     private readonly Setting<float> _scanInterval;
+    private readonly Setting<float> _silentMaxRedirect;
+    private readonly Setting<bool> _silentDecoyShots;
+    private readonly Setting<bool> _silentFreesCamera;
 
     public AimbotFeature()
     {
         _activation = Choice("Activation", ActivationMode.HoldKey, "when the aimbot is engaged at all");
-        _aimKey = HotkeySetting("AimKey", Key.LeftAlt, "hold this while Activation is HoldKey (keyboard only)");
+        _aimKey = HotkeySetting("AimKey", Bind.FromKey(Key.LeftAlt), "hold this while Activation is HoldKey");
         _targetPlayers = Toggle("TargetPlayers", true, "consider remote players");
         _targetCreatures = Toggle("TargetCreatures", true, "consider creatures");
         _aimStyle = Choice("AimStyle", AimStyle.Assist, "Assist eases toward the solution, Snap jumps to it");
@@ -70,8 +84,13 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         _breakAngle = Slider("BreakAngle", 40f, 1f, 180f, "angle at which a held lock is dropped");
         _maxDistance = Slider("MaxDistance", 60f, 5f, 200f, "furthest target considered, in metres");
         _requireVisible = Toggle("RequireVisible", true, "skip targets behind level or boat geometry");
-        _aimHeightOffset = Slider("AimHeightOffset", 1f, 0f, 2.5f, "height above a player's transform to aim at");
+        _aimHeightOffset = Slider("AimHeightOffset", 0f,
+            PlayerHitbox.CrouchedBottomOffset, PlayerHitbox.TopOffset,
+            "aim point relative to a player's chest; 0 is the centre of the hitbox");
         _holdFireUntilSettled = Toggle("HoldFireUntilSettled", true, "block shots until the muzzle is on the solution");
+        _silentAim = Choice("SilentAim", SilentAimMode.Off, "when shots are corrected without moving the view");
+        _silentKey = HotkeySetting("SilentKey", Bind.FromKey(Key.V), "hold this while SilentAim is HoldKey");
+        _silentShotKey = HotkeySetting("SilentShotKey", Bind.None, "press to fire one corrected shot");
         _showDebug = Toggle("ShowDebug", false, "draw the solver's working in the world");
 
         Section("Advanced");
@@ -89,6 +108,9 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         _gateFraction = Slider("GateFraction", 0.5f, 0.05f, 2f, "trigger opens within this fraction of the weapon's spread");
         _pendingShotWindow = Slider("PendingShotWindow", 0.5f, 0f, 2f, "how long a blocked shot is remembered; 0 drops it");
         _scanInterval = Slider("ScanInterval", 0.1f, 0.02f, 1f, "seconds between target scans while unlocked");
+        _silentMaxRedirect = Slider("SilentMaxRedirect", 45f, 1f, 90f, "largest angle a shot may be bent; wider is more obvious");
+        _silentDecoyShots = Toggle("SilentDecoyShots", false, "send other players the uncorrected shot; the damage still reports the corrected impact point, so the two disagree");
+        _silentFreesCamera = Toggle("SilentFreesCamera", true, "stop steering the view while silent aim is armed");
     }
 
     private struct CandidateHandle
@@ -101,8 +123,18 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     private readonly List<AimCandidate> _candidates = new List<AimCandidate>();
     private readonly List<CandidateHandle> _handles = new List<CandidateHandle>();
 
-    // engagement: activation AND in game AND a weapon in hand. read by the camera patch
+    // _engaged means the pipeline runs; _steer means the camera receives a delta. stage a had one
+    // flag doing both, which is exactly what silent aim has to separate
     private bool _engaged;
+    private bool _steer;
+    // the press is read once per frame and latched, because it acts at three points: as an
+    // engagement source, as a scan trigger, and as a shot request. three independent reads of
+    // wasPressedThisFrame would be three chances to disagree with each other
+    private bool _silentShotRequested;
+    // recorded rather than inferred from cooldown: no cooldown prefixes weapon.hascooldown() and
+    // forces it false, so with that feature on, "the weapon is on cooldown now, therefore it
+    // already fired" is wrong and one press would yield two shots and two ammo decrements
+    private bool _shotFiredThisFrame;
     private Vector2 _pendingAimDelta;
 
     // the lock; at most one of these is non-null. global:: because the sibling namespace
@@ -133,14 +165,36 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     private Weapon _pendingWeapon;
     private float _pendingExpiry;
 
+    // the redirect latch. non-null means weapon.shoot() is between its own prefix and its
+    // finalizer for the weapon in our hands, and the projectilemanager prefixes may rewrite
+    // velocities. it is weapon-bound, not call-bound: weaponinfo.weapon identifies which gun,
+    // never which addprojectile invocation
+    private Weapon _redirectWeapon;
+    private Vector3 _redirectFrom;
+    private Vector3 _redirectTo;
+
+    // the originals, saved for the wire. two flags rather than one, because server.addprojectile
+    // and server.addprojectiles are different methods and each prefix must only fire for the call
+    // its own sibling saved for
+    private bool _decoySingleArmed;
+    private Vector3 _decoySingle;
+    private bool _decoyManyArmed;
+    private Vector3[] _decoyMany;
+
+    private SilentShotOutcome _lastShotOutcome;
+    private float _lastShotRedirectDegrees;
+
     private AimbotDebugSnapshot _debug;
 
-    internal bool Engaged => _engaged;
     internal bool HasLock => _lockedPlayer != null || _lockedCreature != null;
 
     // the smoother takes a rate; the setting is the time constant, so the menu reads the way a
     // human thinks about smoothing while the maths keeps the 1 - exp(-k dt) form
     private float VelocityRate => 1f / Mathf.Max(_estimatorResponsiveness.Value, 0.01f);
+
+    // clamped where it is read, not only by the slider: setting<t>.bind passes no
+    // acceptablevaluerange, so a hand-edited cfg reaches here holding anything
+    private float ClampedMaxRedirect => SilentAim.ClampMaxRedirect(_silentMaxRedirect.Value);
 
     public override void OnDisabled()
     {
@@ -148,6 +202,13 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         // playercamera.update beats modmenuhost.update, the camera prefix would otherwise read a
         // stale _engaged == true and suppress the shipped aim assist for one frame
         _engaged = false;
+        _steer = false;
+        _silentShotRequested = false;
+        _shotFiredThisFrame = false;
+        // the overlay's last-shot line would otherwise survive a disable and re-enable, showing a
+        // result from before the feature was switched off with nothing to mark it stale
+        _lastShotOutcome = SilentShotOutcome.None;
+        _lastShotRedirectDegrees = 0f;
         DropLock();
     }
 
@@ -155,6 +216,13 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     {
         if (!_showDebug.Value)
             return;
+        // the last-shot report outlives engagement on purpose. a press-to-fire refusal with
+        // sustained silent mode off engages the pipeline for exactly one frame, so a report that
+        // died with _engaged would be readable for about ten milliseconds. seeding it here rather
+        // than in capturedebug also covers the refusals recorded on the early-return paths, which
+        // never reach capturedebug at all
+        _debug.LastShotOutcome = _lastShotOutcome;
+        _debug.LastShotRedirectDegrees = _lastShotRedirectDegrees;
         AimbotOverlay.Draw(_debug);
     }
 
@@ -162,6 +230,9 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     {
         _pendingAimDelta = Vector2.zero;
         _engaged = false;
+        _steer = false;
+        _silentShotRequested = false;
+        _shotFiredThisFrame = false;
         _debug = default;
 
         if (!GameContext.IsInGame || MenuRenderer.IsOpen)
@@ -173,17 +244,32 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             DropLock();
             return;
         }
+        // read before the engagement gate, because the press is an engagement source in its own
+        // right: it must be able to engage a pipeline that neither activation nor hold-arm would
+        _silentShotRequested = !HotkeyCapture.SuppressThisFrame && KeyPoll.WasPressed(_silentShotKey.Value);
+
         var player = GameContext.LocalPlayer;
         var camera = player.Camera;
         _weapon = HeldWeaponNow();
-        if (camera == null || _weapon == null || !EvaluateActivation(_weapon))
+        var mainActivation = camera != null && _weapon != null && EvaluateActivation(_weapon);
+        var silentArmed = camera != null && _weapon != null && EvaluateSilentArmed(_weapon);
+        if (camera == null || _weapon == null || !(mainActivation || silentArmed || _silentShotRequested))
         {
+            // a press with nothing held still earns its refusal. this gate is the only thing
+            // between it and decideshot, whose first branch - and the HasWeapon input feeding it -
+            // exist precisely for this case and are otherwise unreachable outside the harness
+            if (_silentShotRequested && _weapon == null)
+                RecordShotOutcome(SilentShotOutcome.RefusedNoWeapon, 0f);
             // activation is a lock precondition, not just a steering gate: a lock that outlived
             // its activation would keep the trigger gate armed on something we are no longer aiming
             DropLock();
             return;
         }
         _engaged = true;
+        // the camera half. silentfreescamera covers the SUSTAINED armed case only - a press lasts
+        // one frame, and suspending an actively steering aimbot for one frame would read as a
+        // hitch rather than as stillness, which is the opposite of the intent
+        _steer = mainActivation && !(silentArmed && _silentFreesCamera.Value);
 
         ResolveMuzzle(camera);
         var speed = _weapon._projSpeed;
@@ -205,10 +291,18 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
 
         MaintainLock(context, speed, gravity, ceiling, maxRange, waterFloor);
         if (!HasLock)
+        {
+            // a single-frame press must not be swallowed by the scan interval, so it can acquire
+            // from cold rather than waiting up to scaninterval seconds for its own shot
+            if (_silentShotRequested)
+                _nextScanTime = 0f;
             TryAcquire(context, speed, gravity, ceiling, maxRange, waterFloor);
-        if (HasLock && _solution.HasSolution)
+        }
+        // a silent-only frame computes no delta rather than computing one nothing applies
+        if (HasLock && _solution.HasSolution && _steer)
             Steer(camera);
-        ReleasePendingShot();
+        _shotFiredThisFrame = ReleasePendingShot();
+        TrySilentShot();
 
         if (_showDebug.Value)
             CaptureDebug(camera, waterFloor);
@@ -240,15 +334,18 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             distance = _lockedCreatureInfo.Distance;
         }
 
-        // gunclippingray dereferences attachments.firepoint and holder.camobject unconditionally;
+        // gunclippingray dereferences attachments.firepoint AND holder.camobject unconditionally;
         // guarded the same way resolvemuzzle guards its own attachments access, because showdebug
         // is left on for a whole smoke session and a null here would fault the feature out after
         // three throwing frames rather than just report "not clipping"
-        var attachments = _weapon.Attachments;
-        var firePoint = attachments != null ? attachments.FirePoint : null;
-        var holder = _weapon.Holder;
-        var barrelClipping = attachments != null && firePoint != null && holder != null
-            && _weapon.GunClippingRay().transform != null;
+        var barrelClipping = CanTestClipping(_weapon) && _weapon.GunClippingRay().transform != null;
+
+        // the instrument for tuning silentmaxredirect: spec open item 2 says 45 degrees is
+        // reasoned rather than measured, and this is the number to measure it against - especially
+        // at point-blank, on a fast crosser, and on a high-drop projectile at range
+        var redirectDegrees = _solution.HasSolution
+            ? SilentAim.RedirectDegrees(MuzzleForward(_weapon), _solution.LaunchDirection)
+            : 0f;
 
         _debug = new AimbotDebugSnapshot
         {
@@ -278,6 +375,14 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             // and throws the projectile away, so lead and drop are irrelevant on that path
             BarrelClipping = barrelClipping,
             PendingShot = _pendingWeapon != null,
+            SilentMode = _silentAim.Value,
+            SilentArmed = SilentActiveFor(_weapon),
+            Steering = _steer,
+            RedirectDegrees = redirectDegrees,
+            RedirectCapDegrees = ClampedMaxRedirect,
+            DecoyEnabled = _silentDecoyShots.Value,
+            LastShotOutcome = _lastShotOutcome,
+            LastShotRedirectDegrees = _lastShotRedirectDegrees,
             BestRejectReason = _bestRejectReason,
             BestRejectPoint = _bestRejectPoint,
         };
@@ -408,9 +513,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             {
                 if (info.IsDead || info.Transform == null)
                     continue;
-                // players have no per-bone hitbox registry in this game, so it is the body
-                // transform plus an offset
-                var aimPoint = info.Transform.position + Vector3.up * _aimHeightOffset.Value;
+                var aimPoint = PlayerAimPoint(info);
                 Consider(new AimCandidate(TargetPool.Player, aimPoint,
                         PlayerCache.WorldVelocityAt(info, aimPoint), info.HealthFraction),
                     new CandidateHandle { Player = info }, context);
@@ -426,6 +529,12 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             }
         }
     }
+
+    // players have no per-bone hitbox registry in this game, so it is the body transform plus an
+    // offset. the transform is the capsule centre, and the offset is clamped to the capsule rather
+    // than to the slider, because the slider's range never reaches the stored value
+    private Vector3 PlayerAimPoint(PlayerInfo info)
+        => info.Transform.position + Vector3.up * PlayerHitbox.ClampHeightOffset(_aimHeightOffset.Value);
 
     private void Consider(in AimCandidate candidate, CandidateHandle handle, in ScoringContext context)
     {
@@ -464,7 +573,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             if (info == null || info.IsDead || info.Transform == null)
                 return false;
             _lockedPlayerInfo = info;
-            _lockedAimPoint = info.Transform.position + Vector3.up * _aimHeightOffset.Value;
+            _lockedAimPoint = PlayerAimPoint(info);
             candidate = new AimCandidate(TargetPool.Player, _lockedAimPoint,
                 PlayerCache.WorldVelocityAt(info, _lockedAimPoint), info.HealthFraction);
             return true;
@@ -534,7 +643,10 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     // authorised, and under snap the stale one is a full correction applied after the player let go.
     // every precondition onupdate gated _engaged on is therefore re-read live, not just activation:
     // each one can go false in that same gap, and _engaged alone only records what was true when
-    // the host last ran
+    // the host last ran.
+    //
+    // the union below must stay identical to the one _engaged is assigned from. the only
+    // difference between the two is that one is a frame snapshot and the other is re-read live
     internal bool EngagedNow()
     {
         if (!_engaged || !GameContext.IsInGame || MenuRenderer.IsOpen)
@@ -543,7 +655,28 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         // item inside that gap, and a solution is weapon-specific - this is the pending-shot latch's
         // reason for storing its originating weapon, applied to the steering half
         var weapon = HeldWeaponNow();
-        return weapon != null && ReferenceEquals(weapon, _weapon) && EvaluateActivation(weapon);
+        if (weapon == null || !ReferenceEquals(weapon, _weapon))
+            return false;
+        return EvaluateActivation(weapon) || SilentActiveFor(weapon);
+    }
+
+    /// <summary>
+    /// Whether this mod may write to the camera right now, re-confirmed against live state.
+    /// </summary>
+    // the same live-re-read discipline as engagednow, against _steer instead. when this is false
+    // and engagednow is true we lock and solve while contributing nothing to the view, which is
+    // the whole of what silent aim asks the camera for.
+    //
+    // _steer deliberately does not mention the press request: a press lasts one frame, and
+    // suspending an actively steering aimbot for one frame is a visible hitch, not a still view
+    internal bool SteerActiveNow()
+    {
+        if (!_steer || !GameContext.IsInGame || MenuRenderer.IsOpen)
+            return false;
+        var weapon = HeldWeaponNow();
+        if (weapon == null || !ReferenceEquals(weapon, _weapon))
+            return false;
+        return EvaluateActivation(weapon) && !(EvaluateSilentArmed(weapon) && _silentFreesCamera.Value);
     }
 
     /// <summary>
@@ -590,6 +723,33 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         }
     }
 
+    /// <summary>
+    /// Whether silent aim is armed for this weapon right now. Re-read rather than snapshotted,
+    /// for the same reason EvaluateActivation is.
+    /// </summary>
+    internal bool EvaluateSilentArmed(Weapon weapon)
+    {
+        if (weapon == null)
+            return false;
+        switch (_silentAim.Value)
+        {
+            case SilentAimMode.Always:
+                return true;
+            case SilentAimMode.WhileAds:
+                return weapon.IsAds;
+            case SilentAimMode.HoldKey:
+                // a press captured by a rebind this frame is consumed for the whole frame
+                return !HotkeyCapture.SuppressThisFrame && KeyPoll.IsPressed(_silentKey.Value);
+            default:
+                return false;
+        }
+    }
+
+    // the hold-armed mode and the one-frame press are the same thing from the shot's point of
+    // view: both mean "this shot is ours to bend"
+    private bool SilentActiveFor(Weapon weapon)
+        => EvaluateSilentArmed(weapon) || _silentShotRequested;
+
     internal Weapon HeldWeaponNow()
     {
         var player = GameContext.LocalPlayer;
@@ -618,27 +778,194 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     }
 
     // makes behaviour uniform across weapons: the game's own _queuedShoot already does this for
-    // most of them, but a weapon with _noQueueingShots would otherwise eat the click outright
-    private void ReleasePendingShot()
+    // most of them, but a weapon with _noQueueingShots would otherwise eat the click outright.
+    // returns whether shoot() was actually invoked, because the press-to-fire path needs that as a
+    // recorded fact - no cooldown prefixes hascooldown() and forces it false, so "the weapon is on
+    // cooldown now, therefore something already fired" is wrong whenever that feature is on
+    private bool ReleasePendingShot()
     {
         if (_pendingWeapon == null)
-            return;
+            return false;
         if (Time.unscaledTime > _pendingExpiry || !HasLock || !_engaged
             || !ReferenceEquals(_pendingWeapon, _weapon))
         {
             DiscardPendingShot();
-            return;
+            return false;
         }
         // mirror shoot()'s own guard: firing while it would return early invents a shot
         if (_pendingWeapon.HasCooldown() || _pendingWeapon._isReloading || _pendingWeapon.Ammo == 0)
-            return;
+            return false;
         if (!GateOpen(_pendingWeapon, out _, out _))
-            return;
+            return false;
 
         var weapon = _pendingWeapon;
         // cleared BEFORE the call, because shoot() re-enters our own prefix
         DiscardPendingShot();
         weapon.Shoot();
+        return true;
+    }
+
+    // one shot per press; holding the key does not repeat. recoil, knockback and the ammo
+    // decrement all happen because shoot() does its normal job
+    private void TrySilentShot()
+    {
+        if (!_silentShotRequested)
+            return;
+        var weapon = _weapon;
+        var hasSolution = weapon != null && _solution.HasSolution;
+        // gunclippingray dereferences four things unconditionally, and resolvemuzzle tolerates two
+        // of them being null, so the components are tested before the ray rather than after
+        var canTestClipping = weapon != null && CanTestClipping(weapon);
+        var inputs = new SilentShotInputs
+        {
+            HasWeapon = weapon != null,
+            HasLock = HasLock,
+            HasSolution = hasSolution,
+            RedirectDegrees = hasSolution
+                ? SilentAim.RedirectDegrees(MuzzleForward(weapon), _solution.LaunchDirection)
+                : 0f,
+            MaxRedirectDegrees = _silentMaxRedirect.Value,
+            // mirrors shoot()'s own guard exactly, so a press cannot invent a shot the game would
+            // have refused. it stays in the conjunction even though hascooldown() is the patched
+            // method, because it still mirrors the guard - it is just no longer load-bearing for
+            // the double-fire case, which alreadyfiredthisframe now carries
+            WeaponBusy = weapon != null
+                && (weapon.HasCooldown() || weapon._isReloading || weapon.Ammo == 0),
+            AlreadyFiredThisFrame = _shotFiredThisFrame,
+            ComponentsPresent = canTestClipping,
+            // a clipping shot resolves instantly along firepoint.forward and then discards the
+            // projectile, so a press would burn a round on something no redirect can reach
+            BarrelClipping = canTestClipping && weapon.GunClippingRay().transform != null,
+        };
+        var outcome = SilentAim.DecideShot(inputs);
+        if (outcome != SilentShotOutcome.Corrected)
+        {
+            // no wasted round, and the overlay reports which condition it was
+            RecordShotOutcome(outcome, inputs.RedirectDegrees);
+            return;
+        }
+        // not a second firing path: shoot() re-enters our own prefix, which arms the latch and
+        // records the outcome, so press mode and hold mode converge on one redirect
+        _shotFiredThisFrame = true;
+        weapon.Shoot();
+    }
+
+    // gunclippingray dereferences attachments.firepoint AND holder.camobject unconditionally,
+    // while resolvemuzzle deliberately tolerates a missing attachments or firepoint - so the
+    // pipeline can reach a shot with either null
+    private static bool CanTestClipping(Weapon weapon)
+    {
+        var attachments = weapon.Attachments;
+        var holder = weapon.Holder;
+        return attachments != null && attachments.FirePoint != null
+            && holder != null && holder.CamObject != null;
+    }
+
+    private void RecordShotOutcome(SilentShotOutcome outcome, float degrees)
+    {
+        _lastShotOutcome = outcome;
+        _lastShotRedirectDegrees = degrees;
+    }
+
+    // called from the shoot prefix, one line before shoot() itself computes the same `forward`
+    // through the same sniper/firepoint branch - so `from` is exactly the axis the pellet cone is
+    // about to be built around
+    private void ArmRedirect(Weapon weapon)
+    {
+        DisarmRedirect();
+        // Uncorrected, not Refused: this path is reached from the shoot prefix, where the shot is
+        // already going out. it should be unreachable - maintainlock drops a lock it cannot solve -
+        // but weapon.update can reach shoot() before our own onupdate, so it is guarded anyway
+        if (!_solution.HasSolution)
+        {
+            RecordShotOutcome(SilentShotOutcome.UncorrectedNoSolution, 0f);
+            return;
+        }
+        var from = MuzzleForward(weapon);
+        var degrees = SilentAim.RedirectDegrees(from, _solution.LaunchDirection);
+        // written as !(<=) rather than (>) for the same reason decideshot is: every comparison
+        // against nan is false, so a nan angle would otherwise arm and be reported as corrected
+        // while redirect fails closed and leaves the velocity alone
+        if (!(degrees <= ClampedMaxRedirect))
+        {
+            // over the cap the shot fires uncorrected rather than being held: decision #8, the
+            // feature never silently eats your click
+            RecordShotOutcome(SilentShotOutcome.UncorrectedOverCap, degrees);
+            return;
+        }
+        // shoot() applies a clipping hit along firepoint.forward at :276-292 and only then builds
+        // the velocity array at :295-305, so the damage is already dealt by the time a redirect
+        // could exist. reported rather than silently claimed as a correction that did not happen
+        if (CanTestClipping(weapon) && weapon.GunClippingRay().transform != null)
+        {
+            RecordShotOutcome(SilentShotOutcome.UncorrectedClipping, degrees);
+            return;
+        }
+        _redirectWeapon = weapon;
+        _redirectFrom = from;
+        _redirectTo = _solution.LaunchDirection;
+        RecordShotOutcome(SilentShotOutcome.Corrected, degrees);
+    }
+
+    private void DisarmRedirect()
+    {
+        _redirectWeapon = null;
+        _redirectFrom = Vector3.zero;
+        _redirectTo = Vector3.zero;
+        // the buffer itself is kept and reused; only the arming flags are cleared, so a later
+        // server prefix outside a shot window can never read a stale saved velocity
+        _decoySingleArmed = false;
+        _decoyManyArmed = false;
+    }
+
+    // isLocal does NOT mean "a player weapon fired this": albatross.cs:211 and bowheadwhale.cs:359
+    // both pass isLocal: true with player.localplayer. one reference comparison against
+    // weaponinfo.weapon rejects that whole family by construction.
+    //
+    // what it does not survive is a nested spawn using the SAME weaponinfo, which would consume
+    // the latch before the shot that armed it. that gap is accepted rather than solved: both npc
+    // callers run from coroutines, which cannot interleave inside the synchronous body of
+    // weapon.shoot, and nothing else spawns a projectile inside that window. the finalizer is what
+    // bounds the damage if a third-party patch ever appears that does
+    //
+    // the held-weapon check is redundant with engagednow, which already required it - kept as a
+    // cheap belt-and-braces and ordered last so it rarely evaluates
+    private bool RedirectApplies(WeaponInfo weaponInfo, bool isLocal)
+        => _redirectWeapon != null && isLocal && weaponInfo != null
+            && ReferenceEquals(weaponInfo.Weapon, _redirectWeapon)
+            && ReferenceEquals(HeldWeaponNow(), _redirectWeapon);
+
+    private void RedirectOne(WeaponInfo weaponInfo, bool isLocal, ref Vector3 velocity)
+    {
+        if (!RedirectApplies(weaponInfo, isLocal))
+            return;
+        if (_silentDecoyShots.Value)
+        {
+            _decoySingle = velocity;
+            _decoySingleArmed = true;
+        }
+        velocity = SilentAim.Redirect(_redirectFrom, _redirectTo, velocity);
+    }
+
+    // rotating the whole cone keeps every pellet's offset from the axis intact and merely
+    // re-centres the axis. this is not a no-spread cheat and must not become one by accident
+    private void RedirectMany(WeaponInfo weaponInfo, bool isLocal, Vector3[] velocities)
+    {
+        if (velocities == null || velocities.Length == 0)
+            return;
+        if (!RedirectApplies(weaponInfo, isLocal))
+            return;
+        if (_silentDecoyShots.Value)
+        {
+            // a COPY, never an alias: the array below is the very one projectilemanager is about
+            // to loop over, so pointing the wire at it would send the redirected pellets instead
+            if (_decoyMany == null || _decoyMany.Length != velocities.Length)
+                _decoyMany = new Vector3[velocities.Length];
+            System.Array.Copy(velocities, _decoyMany, velocities.Length);
+            _decoyManyArmed = true;
+        }
+        for (var i = 0; i < velocities.Length; i++)
+            velocities[i] = SilentAim.Redirect(_redirectFrom, _redirectTo, velocities[i]);
     }
 
     private void SuppressCurrentTarget()
@@ -730,12 +1057,15 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     [HarmonyPatch(typeof(PlayerCamera), "ApplyAimAssist")]
     private static class ApplyAimAssistPatch
     {
-        // the shipped assist has to be suppressed while we are engaged or the two pull against
+        // the shipped assist has to be suppressed while WE are steering or the two pull against
         // each other: the body is `_rot += getrotationdelta(...)`, and that delta steers at the
-        // creature's current position with no lead and no drop, from its own findbesttarget. that
-        // is a standing disagreement, and it corrupts the very angle the trigger gates on. the
-        // window is narrow (controller plus ads) but it is exactly the case the game ships assist
-        // for. harmony still runs our postfix, so we remain the sole source of the delta
+        // creature's current position with no lead and no drop, from its own findbesttarget.
+        //
+        // scoped to steering rather than engagement since silent aim: when we contribute no delta
+        // there is nothing to pull against, and the angle the shipped assist perturbs is no longer
+        // gated on. it is not inert though - it writes straight into _rot, and buildcontext scores
+        // candidates from that same _rot, so inside its controller-plus-ads window it can still
+        // shift which target we pick
         private static bool Prefix(PlayerCamera __instance)
         {
             var self = Instance;
@@ -748,7 +1078,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
                 return true;
             // live rather than the frame snapshot, so a release does not buy one more frame of
             // suppression on top of one more frame of steering
-            return !self.EngagedNow();
+            return !self.SteerActiveNow();
         }
 
         private static void Postfix(PlayerCamera __instance)
@@ -757,9 +1087,9 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             if (self == null || !self.IsEnabled || !IsLocalCamera(__instance))
                 return;
             // consumed either way so a stale delta cannot survive to a later frame, but applied
-            // only while activation still holds
+            // only while we are still the ones steering
             var delta = self.ConsumeAimDelta();
-            if (!self.EngagedNow())
+            if (!self.SteerActiveNow())
                 return;
             // the last line of defence for _rot. aimchannels already fails closed on non-finite
             // input, so this only fires if a nan reaches the delta by some other route - but the
@@ -794,6 +1124,86 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
                 return true;
             return self.OnShootAttempt(__instance);
         }
+
+        // a finalizer runs after postfixes AND on exceptions, which is what guarantees an armed
+        // latch can never leak past this call onto a bird's or the whale boss's projectile.
+        // deliberately NOT gated on isenabled, unlike every other patch body here: a feature
+        // disabled between the prefix and this point must still clear its own latch. void return,
+        // so a thrown exception continues to propagate rather than being swallowed
+        private static void Finalizer()
+        {
+            Instance?.DisarmRedirect();
+        }
+    }
+
+    // the injection point. weapon.shoot()'s `forward` is a local with no hook, so the cone is
+    // rotated here instead - after it has been built, before the projectile is constructed from it
+    [HarmonyPatch(typeof(ProjectileManager), nameof(ProjectileManager.AddProjectile))]
+    private static class AddProjectilePatch
+    {
+        private static void Prefix(WeaponInfo weaponInfo, bool isLocal, ref Vector3 velocity)
+        {
+            var self = Instance;
+            if (self == null || !self.IsEnabled)
+                return;
+            self.RedirectOne(weaponInfo, isLocal, ref velocity);
+        }
+
+        // not gated on isenabled, for the same reason the shoot finalizer is not
+        private static void Postfix()
+        {
+            Instance?.DisarmRedirect();
+        }
+    }
+
+    // the multi-pellet path; shoot() picks it whenever _projectileCountPerShot > 1
+    // projectilemanager.receiveaddprojectiles also reaches here for every REMOTE projectile in a
+    // lobby, always with isLocal false - redirectapplies rejects those, but the postfix still runs
+    [HarmonyPatch(typeof(ProjectileManager), nameof(ProjectileManager.AddProjectiles))]
+    private static class AddProjectilesPatch
+    {
+        // no `ref`: the body reads the same array instance, so rewriting it in place is enough
+        private static void Prefix(WeaponInfo weaponInfo, bool isLocal, Vector3[] velocities)
+        {
+            var self = Instance;
+            if (self == null || !self.IsEnabled)
+                return;
+            self.RedirectMany(weaponInfo, isLocal, velocities);
+        }
+
+        private static void Postfix()
+        {
+            Instance?.DisarmRedirect();
+        }
+    }
+
+    // the decoy: what goes on the wire. the local projectile - the only one that applies damage -
+    // keeps the redirected velocity, so remote clients see the shot the camera was pointing at
+    [HarmonyPatch(typeof(Server), nameof(Server.AddProjectile))]
+    private static class ServerAddProjectilePatch
+    {
+        private static void Prefix(ref Vector3 vel)
+        {
+            var self = Instance;
+            if (self == null || !self.IsEnabled || !self._decoySingleArmed)
+                return;
+            vel = self._decoySingle;
+        }
+    }
+
+    [HarmonyPatch(typeof(Server), nameof(Server.AddProjectiles))]
+    private static class ServerAddProjectilesPatch
+    {
+        // `ref` on the array, unlike the projectilemanager side: the parameter is repointed at the
+        // saved copy rather than mutated, precisely so the array projectilemanager is looping over
+        // keeps its redirected values
+        private static void Prefix(ref Vector3[] velocities)
+        {
+            var self = Instance;
+            if (self == null || !self.IsEnabled || !self._decoyManyArmed || self._decoyMany == null)
+                return;
+            velocities = self._decoyMany;
+        }
     }
 
     /// <summary>Returns false to block the shot.</summary>
@@ -801,13 +1211,13 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     {
         // fail any precondition and we allow: the feature must never silently stop you shooting at
         // something it is not tracking
-        if (!_holdFireUntilSettled.Value || weapon == null)
+        if (weapon == null)
             return true;
-        // harmony patches every weapon instance; only the one in our own hands is ours to gate, and
-        // it must also be the weapon _solution was solved for. engagednow carries that identity
-        // check together with the live in-game, menu and activation re-reads, and all of it is
-        // re-evaluated here rather than read from the frame snapshot for one reason: unity orders
-        // neither modmenuhost.update nor weapon.update first.
+        // harmony patches every weapon instance; only the one in our own hands is ours to gate or
+        // redirect, and it must also be the weapon _solution was solved for. engagednow carries
+        // that identity check together with the live in-game, menu and activation re-reads, and all
+        // of it is re-evaluated here rather than read from the frame snapshot for one reason: unity
+        // orders neither modmenuhost.update nor weapon.update first.
         //
         // on the frame the aim key is released, weapon.update can run first and see a stale
         // activation: the prefix would take ownership of a queued shot, clear _queuedShoot and arm
@@ -827,9 +1237,27 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
         if (weapon.HasCooldown() || weapon._isReloading || weapon.Ammo == 0)
             return true;
 
+        // step 2 - silent aim REPLACES the settle gate rather than passing through it. the gate
+        // exists to wait out muzzle divergence and silent aim's premise is that muzzle divergence
+        // stopped mattering, so the shot goes out now and the projectile is bent instead. armed and
+        // over-cap both land here: over the cap armredirect declines to arm and the shot simply
+        // fires uncorrected, which is decision #8 again
+        if (SilentActiveFor(weapon))
+        {
+            ArmRedirect(weapon);
+            // a latched stage-a shot must not discharge behind a silent one. unconditional here,
+            // unlike the gate-open step below: a silent shot supersedes any latch, whichever
+            // weapon it was recorded against
+            DiscardPendingShot();
+            return true;
+        }
+
+        if (!_holdFireUntilSettled.Value)
+            return true;
+
         if (!GateOpen(weapon, out _, out _))
         {
-            // step 2 - block. the bit is cleared here because a prefix returning false skips the
+            // step 3 - block. the bit is cleared here because a prefix returning false skips the
             // body, so _queuedShoot survives and the weapon would discharge the moment we stop
             // blocking at all - including on lock loss and deactivation, where the promise is that
             // the weapon returns to fully manual control on the same frame. the intent moves into
@@ -849,7 +1277,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
             return false;
         }
 
-        // step 3 - the gate is open, so allow, and consume any latch for this weapon first. if
+        // step 4 - the gate is open, so allow, and consume any latch for this weapon first. if
         // weapon.update reached shoot() before us on the frame the gate opened, the original fires
         // and clears _queuedShoot at :249 while our latch stays armed; onupdate would then see the
         // cooldown, keep the latch, and fire a second unasked-for shot once it expires

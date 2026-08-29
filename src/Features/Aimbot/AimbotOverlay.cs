@@ -30,6 +30,14 @@ internal struct AimbotDebugSnapshot
     public float LookInputMagnitude;
     public bool BarrelClipping;
     public bool PendingShot;
+    public SilentAimMode SilentMode;
+    public bool SilentArmed;        // silent aim applies to the held weapon right now
+    public bool Steering;           // this mod may write to the camera
+    public float RedirectDegrees;   // live muzzle-to-solution angle
+    public float RedirectCapDegrees;
+    public bool DecoyEnabled;
+    public SilentShotOutcome LastShotOutcome;
+    public float LastShotRedirectDegrees;
     public RejectReason BestRejectReason;
     public Vector3 BestRejectPoint;
 }
@@ -89,7 +97,11 @@ internal static class AimbotOverlay
     private static string BuildText(in AimbotDebugSnapshot snapshot)
     {
         if (!snapshot.Engaged)
-            return "aimbot: not engaged";
+            // a press-to-fire refusal disengages on the very next frame, so the reason has to
+            // survive into the unengaged line or it is never actually readable
+            return snapshot.LastShotOutcome == SilentShotOutcome.None
+                ? "aimbot: not engaged"
+                : $"aimbot: not engaged\nlast shot: {snapshot.LastShotOutcome} at {snapshot.LastShotRedirectDegrees:0.00} deg";
 
         var lockLine = snapshot.HasLock
             ? $"lock: {snapshot.TargetName} [{snapshot.Pool}] {snapshot.Distance:0.0} m"
@@ -104,6 +116,8 @@ internal static class AimbotOverlay
             $"water: plane {snapshot.WaterPlane:0.00}  floor {snapshot.WaterFloor:0.00}  clearance {snapshot.TargetClearance:0.00}",
             $"vel: {snapshot.Velocity.magnitude:0.00} m/s  (boat {snapshot.BoatVelocity.magnitude:0.00} m/s)",
             $"look: {snapshot.LookInputMagnitude:0.000}   barrel clipping: {(snapshot.BarrelClipping ? "yes" : "no")}   pending shot: {(snapshot.PendingShot ? "yes" : "no")}",
+            $"silent: {snapshot.SilentMode}{(snapshot.SilentArmed ? " ARMED" : string.Empty)}   steering: {(snapshot.Steering ? "yes" : "no")}   redirect: {snapshot.RedirectDegrees:0.00} / {snapshot.RedirectCapDegrees:0.00} deg   decoy: {(snapshot.DecoyEnabled ? "on" : "off")}",
+            $"last shot: {snapshot.LastShotOutcome} at {snapshot.LastShotRedirectDegrees:0.00} deg",
         });
     }
 
