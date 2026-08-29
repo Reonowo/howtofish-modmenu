@@ -209,6 +209,63 @@ public class SilentAimTests
         Assert.Equal(SilentShotOutcome.RefusedOverCap, SilentAim.DecideShot(inputs));
     }
 
+    [Fact]
+    public void TheTwoSteadyStateRefusalsRecordOnlyOnTheEdgeFrame()
+    {
+        // a held key spends most of its frames on cooldown, so recording weaponbusy every frame
+        // would occupy the overlay's single last-shot slot roughly nine frames in ten and hide the
+        // corrected shot that actually went out
+        Assert.True(SilentAim.ShouldRecord(SilentShotOutcome.RefusedWeaponBusy, isInitialPress: true));
+        Assert.False(SilentAim.ShouldRecord(SilentShotOutcome.RefusedWeaponBusy, isInitialPress: false));
+        Assert.True(SilentAim.ShouldRecord(SilentShotOutcome.RefusedAlreadyFired, isInitialPress: true));
+        Assert.False(SilentAim.ShouldRecord(SilentShotOutcome.RefusedAlreadyFired, isInitialPress: false));
+    }
+
+    [Fact]
+    public void EveryOtherOutcomeRecordsOnSustainedFramesToo()
+    {
+        // driven off the enum rather than a hand-written list, so an outcome added later cannot
+        // inherit the suppression by being forgotten here
+        foreach (SilentShotOutcome outcome in Enum.GetValues(typeof(SilentShotOutcome)))
+        {
+            if (outcome == SilentShotOutcome.RefusedWeaponBusy || outcome == SilentShotOutcome.RefusedAlreadyFired)
+                continue;
+            Assert.True(SilentAim.ShouldRecord(outcome, isInitialPress: false),
+                $"{outcome} should record on a sustained frame");
+            Assert.True(SilentAim.ShouldRecord(outcome, isInitialPress: true),
+                $"{outcome} should record on the edge frame");
+        }
+    }
+
+    [Fact]
+    public void LosingTheLockOrWalkingPastTheCapStillOverwritesMidBurst()
+    {
+        // these two are why a burst stopped, which is the one moment the report has something to
+        // say - so they are deliberately not suppressed. stated as its own test because it is the
+        // rule's least obvious half
+        Assert.True(SilentAim.ShouldRecord(SilentShotOutcome.RefusedNoLock, isInitialPress: false));
+        Assert.True(SilentAim.ShouldRecord(SilentShotOutcome.RefusedOverCap, isInitialPress: false));
+    }
+
+    [Fact]
+    public void ARefusalBeforeTheClippingBranchIgnoresTheClippingFields()
+    {
+        // the invariant aimbotfeature relies on to skip a real physics.raycast on the frames a
+        // held key spends on cooldown or with no lock: neither componentspresent nor barrelclipping
+        // can change the outcome once an earlier branch has already refused
+        var busy = Shootable();
+        busy.WeaponBusy = true;
+        busy.ComponentsPresent = false;
+        busy.BarrelClipping = true;
+        Assert.Equal(SilentShotOutcome.RefusedWeaponBusy, SilentAim.DecideShot(busy));
+
+        var noLock = Shootable();
+        noLock.HasLock = false;
+        noLock.ComponentsPresent = false;
+        noLock.BarrelClipping = true;
+        Assert.Equal(SilentShotOutcome.RefusedNoLock, SilentAim.DecideShot(noLock));
+    }
+
     private static Vector3 RandomVector(Random random, float minMagnitude, float maxMagnitude)
     {
         var direction = new Vector3(

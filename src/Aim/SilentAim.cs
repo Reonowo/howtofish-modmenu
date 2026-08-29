@@ -34,7 +34,11 @@ public struct SilentShotInputs
     public bool WeaponBusy;
     /// <summary>Recorded, never inferred from cooldown - No Cooldown suppresses that side effect.</summary>
     public bool AlreadyFiredThisFrame;
-    /// <summary>Attachments, FirePoint, Holder and Holder.CamObject are all present.</summary>
+    /// <summary>
+    /// Attachments, FirePoint, Holder and Holder.CamObject are all present, and this frame was
+    /// worth the clipping test - false whenever an earlier refusal made that test unnecessary,
+    /// regardless of whether the components themselves are actually there.
+    /// </summary>
     public bool ComponentsPresent;
     public bool BarrelClipping;
 }
@@ -121,6 +125,29 @@ public static class SilentAim
         if (inputs.BarrelClipping)
             return SilentShotOutcome.RefusedClipping;
         return SilentShotOutcome.Corrected;
+    }
+
+    /// <summary>
+    /// Whether an outcome should overwrite the overlay's single last-shot slot, given whether
+    /// this frame is the one the key went down on.
+    /// </summary>
+    // the overlay has one slot and a held key produces one attempt per frame. weaponbusy and
+    // alreadyfired are a hold's expected steady state rather than information - between two shots
+    // of a 0.1 s weapon at 100 fps, nine frames refuse busy and one corrects - so they report on
+    // the edge only and the previous result stands. a lone press is its own edge frame, so
+    // single-press behaviour is unchanged
+    public static bool ShouldRecord(SilentShotOutcome outcome, bool isInitialPress)
+    {
+        switch (outcome)
+        {
+            case SilentShotOutcome.RefusedWeaponBusy:
+            case SilentShotOutcome.RefusedAlreadyFired:
+                return isInitialPress;
+            // refusednolock and refusedovercap overwrite freely on purpose: losing the lock or
+            // walking past the cap is exactly why the burst stopped
+            default:
+                return true;
+        }
     }
 
     private static bool IsFinite(Vector3 v) => IsFinite(v.x) && IsFinite(v.y) && IsFinite(v.z);
