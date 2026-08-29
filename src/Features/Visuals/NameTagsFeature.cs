@@ -1,3 +1,4 @@
+using HowToFish.ModMenu.Aim;
 using HowToFish.ModMenu.Core;
 using HowToFish.ModMenu.Core.Services;
 using HowToFish.ModMenu.Core.Settings;
@@ -28,7 +29,8 @@ public sealed class NameTagsFeature : Feature<NameTagsFeature>
             // a despawn between update and ongui leaves a fake-null transform playercache has not pruned yet
             if (info.IsDead || info.Transform == null || info.Distance > _maxDistance.Value)
                 continue;
-            var anchor = info.Transform.position + Vector3.up * 2.1f;
+            // the transform is the capsule centre, so the tag hangs where the game hangs its own
+            var anchor = info.Transform.position + Vector3.up * PlayerHitbox.NameTagOffset;
             if (!GameContext.WorldToScreen(anchor, out var screen))
                 continue;
             Draw.Label(screen, $"{info.Name} [{Mathf.RoundToInt(info.Distance)}m]", _color.Value);
