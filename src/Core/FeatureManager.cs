@@ -24,6 +24,12 @@ internal sealed class FeatureEntry
     public string Name;          // feature.Name, or the clr type name when construction failed
     public Tab Tab = Tab.Misc;   // misc fallback when construction failed (real tab unknowable)
     public string Fault;         // null = healthy
+    // null = healthy. set when the MENU phase trips the auto-disable threshold. that phase is the
+    // one dispatch not gated on isenabled - a card renders its settings block whenever it is
+    // expanded - so setenabled(false) does not stop a throwing onmenu and the threshold would be
+    // re-hit every three frames forever. kept separate from fault, which kills the whole feature:
+    // a feature whose menu row throws may still update perfectly well
+    public string MenuFault;
     public Harmony Harmony;      // null when the feature declares no patches
 
     public readonly int[] ConsecutiveFaults = new int[(int)LifecyclePhase.Count];
@@ -171,6 +177,7 @@ public static class FeatureManager
                 var feature = entry.Feature;
                 feature.Enabled.Bind(_config, entry.Name);
                 feature.Hotkey.Bind(_config, entry.Name);
+                feature.Expanded.Bind(_config, entry.Name);
                 foreach (var setting in feature.DeclaredSettings)
                     setting.Bind(_config, entry.Name);
             }
@@ -276,9 +283,16 @@ public static class FeatureManager
     // holders listed here get the same discovery, the same per-holder rollback and their own
     // harmony id. their bodies must gate on menu state, never on a feature's isenabled - that is
     // the whole point of not nesting them in a feature whose startup could fault
-    internal static readonly Type[] SharedPatchHolders = { typeof(UI.LegacyInputPatches) };
+    internal static readonly Type[] SharedPatchHolders = { typeof(UI.LegacyInputPatches), typeof(UI.FontAssetPatches) };
 
     private static readonly List<string> _sharedPatchFaults = new List<string>();
+
+    private static readonly List<Type> _appliedSharedHolders = new List<Type>();
+
+    // a faulted holder has rolled its patches back, so a caller whose fallback depends on them must
+    // be able to ask rather than assume. sharedpatchfault reports the same state as prose for the
+    // footer; this answers it per holder, for code that has to change behaviour on the answer
+    internal static bool SharedPatchHolderApplied(Type holder) => _appliedSharedHolders.Contains(holder);
 
     // null while every shared holder applied. a faulted FEATURE greys out its own row with its
     // error, but a shared holder has no row, so without this a failed holder is visible only in the
@@ -290,6 +304,7 @@ public static class FeatureManager
     private static void ApplySharedPatches()
     {
         _sharedPatchFaults.Clear();
+        _appliedSharedHolders.Clear();
         foreach (var holder in SharedPatchHolders)
         {
             Harmony harmony = null;
@@ -301,6 +316,9 @@ public static class FeatureManager
                 harmony = new Harmony("howtofish.modmenu.shared." + holder.FullName);
                 foreach (var patchClass in patchClasses)
                     harmony.CreateClassProcessor(patchClass).Patch();
+                // recorded only once every class in the holder is live, so a partial apply that
+                // then rolled back never reads as applied
+                _appliedSharedHolders.Add(holder);
             }
             catch (Exception e)
             {
@@ -472,7 +490,7 @@ public static class FeatureManager
 
     internal static void InvokeOnMenu(FeatureEntry entry, UI.Widgets widgets)
     {
-        if (entry.Fault != null || entry.Feature == null)
+        if (entry.Fault != null || entry.MenuFault != null || entry.Feature == null)
             return;
         _menuWidgets = widgets;
         InvokeGuiPhase(entry, LifecyclePhase.Menu, CallMenu);
@@ -482,6 +500,12 @@ public static class FeatureManager
     private static void PollHotkeys()
     {
         if (HotkeyCapture.SuppressThisFrame)
+            return;
+        // keypoll reads keyboard.current directly, which disabling the game's action maps does not
+        // touch, so a letter bound to a feature toggle would also fire while it is being typed into
+        // a menu search box. returning early is right HERE because a framework hotkey is an edge
+        // poll with no held state to latch
+        if (UI.Controls.AnyTextFieldFocused)
             return;
         foreach (var entry in Entries)
         {
@@ -562,6 +586,11 @@ public static class FeatureManager
             entry.NextLogTime[slot] = 0f;
             Log.LogWarning($"feature '{entry.Name}' auto-disabled after {AutoDisableAfter} consecutive frames of {phase} errors");
             SetEnabled(entry.Feature, false);
+            // every other phase stops dispatching the moment setenabled clears isenabled; the menu
+            // phase does not, so without this the counter re-arms and the threshold fires again
+            // three frames later, forever, logging an unthrottled warning each time
+            if (phase == LifecyclePhase.Menu)
+                entry.MenuFault = $"menu rendering failed: {e.GetType().Name}: {e.Message}";
         }
     }
 }

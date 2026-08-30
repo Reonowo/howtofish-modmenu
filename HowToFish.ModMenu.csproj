@@ -31,6 +31,13 @@
     <None Remove="tests\**" />
   </ItemGroup>
 
+  <!-- inter regular (ofl-1.1) travels inside the dll: an os face cannot be relied on, and the
+       licence ships with it because the ofl requires the notice to accompany the font -->
+  <ItemGroup>
+    <EmbeddedResource Include="Resources\Inter-Regular.ttf" LogicalName="HowToFish.ModMenu.Resources.Inter-Regular.ttf" />
+    <EmbeddedResource Include="Resources\Inter-LICENSE.txt" LogicalName="HowToFish.ModMenu.Resources.Inter-LICENSE.txt" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="BepInEx.Analyzers" Version="1.*" PrivateAssets="all" />
     <!-- pinned: the newest published package, validated against the installed 5.4.23.5 loader -->
@@ -48,6 +55,10 @@
     <Reference Include="$(ManagedDir)\UnityEngine.UIModule.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.UI.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.TextRenderingModule.dll" Private="false" />
+    <!-- unity 6 renders imgui text through textcore, so the menu's own face is a textcore fontasset
+         rasterized off a bundled ttf; see src/UI/Fonts.cs -->
+    <Reference Include="$(ManagedDir)\UnityEngine.TextCoreTextEngineModule.dll" Private="false" />
+    <Reference Include="$(ManagedDir)\UnityEngine.TextCoreFontEngineModule.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.AnimationModule.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.AudioModule.dll" Private="false" />
     <Reference Include="$(ManagedDir)\UnityEngine.ParticleSystemModule.dll" Private="false" />
