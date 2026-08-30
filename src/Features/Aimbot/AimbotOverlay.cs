@@ -1,5 +1,6 @@
 using HowToFish.ModMenu.Aim;
 using HowToFish.ModMenu.Core.Services;
+using HowToFish.ModMenu.UI;
 using UnityEngine;
 
 namespace HowToFish.ModMenu.Features.Aimbot;
@@ -44,14 +45,19 @@ internal struct AimbotDebugSnapshot
 
 internal static class AimbotOverlay
 {
-    private static readonly Color LockColor = new Color(1f, 0.35f, 0.35f);
-    private static readonly Color InterceptColor = new Color(1f, 0.85f, 0.25f);
-    private static readonly Color VelocityColor = new Color(0.4f, 0.85f, 1f);
-    private static readonly Color BoatColor = new Color(0.6f, 0.5f, 1f);
-    private static readonly Color MuzzleColor = new Color(0.4f, 1f, 0.5f);
-    private static readonly Color CameraColor = new Color(1f, 1f, 1f, 0.6f);
-    private static readonly Color RejectColor = new Color(0.7f, 0.7f, 0.7f);
-    private static readonly Color TextColor = new Color(0.85f, 0.95f, 1f);
+    // roles, not hexes, so an accent swap or a palette change reaches the overlay too.
+    // camera and reject take DIFFERENT roles deliberately: they can be drawn in the same frame
+    // (below) and today read as clearly different neutrals, so sharing one role would leave alpha
+    // as their only separation. camera keeps its 0.6 alpha because the line's job is to read as
+    // the faint reference against the muzzle line
+    private static Color LockColor => Theme.Error;
+    private static Color InterceptColor => Theme.Warning;
+    private static Color VelocityColor => Theme.Info;
+    private static Color BoatColor => Theme.Debug;
+    private static Color MuzzleColor => Theme.Success;
+    private static Color CameraColor => new Color(Theme.TextDim.r, Theme.TextDim.g, Theme.TextDim.b, 0.6f);
+    private static Color RejectColor => Theme.TextDisabled;
+    private static Color TextColor => Theme.TextBody;
 
     internal static void Draw(in AimbotDebugSnapshot snapshot)
     {
