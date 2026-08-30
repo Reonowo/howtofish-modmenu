@@ -12,6 +12,7 @@ public sealed class NameTagsFeature : Feature<NameTagsFeature>
     public override string Name => "Name Tags";
     public override Tab Tab => Tab.Visuals;
     public override string Description => "draws names over remote players";
+    public override MenuIcon Icon => MenuIcon.Tag;
 
     private readonly Setting<Color> _color;
     private readonly Setting<float> _maxDistance;

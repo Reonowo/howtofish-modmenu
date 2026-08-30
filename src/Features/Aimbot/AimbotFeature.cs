@@ -30,6 +30,7 @@ public sealed class AimbotFeature : Feature<AimbotFeature>
     public override string Name => "Aimbot";
     public override Tab Tab => Tab.Aimbot;
     public override string Description => "leads and drops onto players and creatures, and holds fire until the muzzle has settled";
+    public override MenuIcon Icon => MenuIcon.Crosshair;
 
     // a weapon prefab can legitimately ship with zero _spread (a perfectly accurate weapon), and
     // gatefraction * 0 is an exact zero threshold that two independently solved float vectors will
