@@ -21,6 +21,7 @@ public class ArchitectureTests
     {
         "HowToFish.ModMenu.Aim",
         "HowToFish.ModMenu.Spawn",
+        "HowToFish.ModMenu.UI.Logic",
     };
 
     private const BindingFlags AllMembers = BindingFlags.Public | BindingFlags.NonPublic
@@ -212,6 +213,23 @@ public class ArchitectureTests
         public override Tab Tab => Tab.Misc;
 
         public ReservedSectionKeyFeature() => Section("Enabled");
+    }
+
+    private sealed class ReservedExpandedKeyFeature : Feature
+    {
+        public override string Name => "Reserved Expanded Fixture";
+        public override Tab Tab => Tab.Misc;
+
+        public ReservedExpandedKeyFeature() => Toggle("Expanded", false);
+    }
+
+    [Fact]
+    public void ExpandedIsAFrameworkReservedSettingKey()
+    {
+        // expanded is bound by featuremanager on the same path as enabled and hotkey, so a feature
+        // declaring it would bind the same cfg key twice and the renderer would fight the feature
+        // over the card's expansion state
+        Assert.Throws<InvalidOperationException>(() => new ReservedExpandedKeyFeature());
     }
 
     [Fact]

@@ -18,6 +18,17 @@ public abstract class Feature
     public Setting<bool> Enabled { get; }
     public Setting<Bind> Hotkey { get; }
 
+    // pure ui state, and the one framework setting the renderer writes directly: the
+    // "setenabled is the only writer" invariant covers ENABLED state only. defaults false, and
+    // independent of enabled by design - which means an already-enabled feature comes back
+    // collapsed on the first launch after this change. that is one chevron click, then persisted;
+    // defaulting it to the enabled state would make the default depend on load order and would
+    // still be wrong the moment the feature is switched off
+    public Setting<bool> Expanded { get; }
+
+    // falls back to the tab's icon when none, so no existing feature has to change
+    public virtual MenuIcon Icon => MenuIcon.None;
+
     // runtime enabled state; only featuremanager.setenabled writes this
     public bool IsEnabled { get; internal set; }
 
@@ -27,6 +38,7 @@ public abstract class Feature
     {
         Enabled = new Setting<bool>("Enabled", false, "enable this feature", SettingKind.None);
         Hotkey = new Setting<Bind>("Hotkey", Bind.None, "toggle hotkey (None = unbound)", SettingKind.Hotkey);
+        Expanded = new Setting<bool>("Expanded", false, "menu card expansion state", SettingKind.None);
     }
 
     protected Setting<bool> Toggle(string key, bool defaultValue, string description = null)
@@ -55,7 +67,7 @@ public abstract class Feature
 
     private Setting<T> Declare<T>(Setting<T> setting)
     {
-        if (setting.Key == "Enabled" || setting.Key == "Hotkey")
+        if (setting.Key == "Enabled" || setting.Key == "Hotkey" || setting.Key == "Expanded")
             throw new InvalidOperationException($"setting key '{setting.Key}' is reserved by the framework");
         foreach (var existing in DeclaredSettings)
             if (existing.Key == setting.Key)
