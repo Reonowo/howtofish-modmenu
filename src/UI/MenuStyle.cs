@@ -2,166 +2,145 @@ using UnityEngine;
 
 namespace HowToFish.ModMenu.UI;
 
-// all menu colors in one place
-public static class Palette
-{
-    public static readonly Color Background = Hex("16181d");
-    public static readonly Color Panel = Hex("1e2129");
-    public static readonly Color PanelLight = Hex("262a34");
-    public static readonly Color Accent = Hex("4e8cff");
-    public static readonly Color AccentDim = Hex("2f5399");
-    public static readonly Color Text = Hex("d6d9e0");
-    public static readonly Color TextDim = Hex("8a8f9c");
-    public static readonly Color Error = Hex("e05555");
-
-    private static Color Hex(string rgb)
-    {
-        ColorUtility.TryParseHtmlString("#" + rgb, out var color);
-        return color;
-    }
-}
-
-// programmatic guiskin, flat dark palette; built lazily because cloning gui.skin only works inside ongui
+// themed styles; built lazily because font resolution and texture generation only work inside ongui
 public static class MenuStyle
 {
-    private static GUISkin _skin;
     private static GUIStyle _worldLabel;
 
-    public static GUIStyle ErrorLabel { get; private set; }
-    public static GUIStyle DimLabel { get; private set; }
-    public static GUIStyle HeaderLabel { get; private set; }
-    public static GUIStyle HotkeyChip { get; private set; }
-    public static GUIStyle TabButton { get; private set; }
-    public static GUIStyle PickerRow { get; private set; }
-    public static GUIStyle FeatureBox { get; private set; }
-
-    public static GUISkin Skin
+    // independent of every other style so the world pass can draw before the menu is ever opened.
+    // fontsize is NOT scaled: the world pass is game-space annotation, and the ui scale governs the
+    // menu's contents only
+    public static GUIStyle WorldLabel
     {
         get
         {
-            if (_skin == null)
-                Build();
-            return _skin;
+            _worldLabel ??= new GUIStyle
+            {
+                alignment = TextAnchor.MiddleCenter,
+                fontSize = 12,
+                fontStyle = FontStyle.Bold,
+            };
+            _worldLabel.font = Fonts.UI;
+            return _worldLabel;
         }
     }
 
-    // independent of skin build so the world pass can draw before the menu is ever opened
-    public static GUIStyle WorldLabel => _worldLabel ??= new GUIStyle
+    private static GUIStyle _h1, _body, _small, _smallRight, _wrapped, _field;
+    private static GUIStyle _scrollbar, _window, _card, _cardFaulted;
+
+    // every getter re-applies font and fontsize rather than caching them, which is what makes a
+    // ui scale change take effect on the next frame with no invalidation step
+    public static GUIStyle H1 => Text(ref _h1, Metrics.FontH1, FontStyle.Bold, TextAnchor.MiddleLeft, false);
+    public static GUIStyle Body => Text(ref _body, Metrics.FontBody, FontStyle.Normal, TextAnchor.MiddleLeft, false);
+    public static GUIStyle Small => Text(ref _small, Metrics.FontSmall, FontStyle.Normal, TextAnchor.MiddleLeft, false);
+    public static GUIStyle SmallRight => Text(ref _smallRight, Metrics.FontSmall, FontStyle.Normal, TextAnchor.MiddleRight, false);
+    public static GUIStyle Wrapped => Text(ref _wrapped, Metrics.FontSmall, FontStyle.Normal, TextAnchor.UpperLeft, true);
+
+    private static GUIStyle Text(ref GUIStyle style, int size, FontStyle weight, TextAnchor anchor, bool wrap)
     {
-        alignment = TextAnchor.MiddleCenter,
-        fontSize = 12,
-        fontStyle = FontStyle.Bold,
-    };
-
-    private static void Build()
-    {
-        _skin = Object.Instantiate(GUI.skin);
-        _skin.hideFlags = HideFlags.HideAndDontSave;
-
-        var background = Solid(Palette.Background);
-        var panel = Solid(Palette.Panel);
-        var panelLight = Solid(Palette.PanelLight);
-        var accent = Solid(Palette.Accent);
-        var accentDim = Solid(Palette.AccentDim);
-
-        _skin.window.normal.background = background;
-        _skin.window.onNormal.background = background;
-        _skin.window.normal.textColor = Palette.TextDim;
-        _skin.window.onNormal.textColor = Palette.TextDim;
-        _skin.window.padding = new RectOffset(10, 10, 24, 10);
-
-        _skin.label.normal.textColor = Palette.Text;
-        _skin.label.wordWrap = false;
-
-        StyleInteractive(_skin.button, panel, panelLight, accentDim, Palette.Text);
-        StyleInteractive(_skin.toggle, null, null, null, Palette.Text);
-        _skin.toggle.onNormal.textColor = Palette.Accent;
-        _skin.toggle.onHover.textColor = Palette.Accent;
-
-        _skin.horizontalSlider.normal.background = panel;
-        _skin.horizontalSlider.fixedHeight = 14f;
-        _skin.horizontalSliderThumb.normal.background = accentDim;
-        _skin.horizontalSliderThumb.hover.background = accent;
-        _skin.horizontalSliderThumb.active.background = accent;
-        _skin.horizontalSliderThumb.fixedWidth = 12f;
-        _skin.horizontalSliderThumb.fixedHeight = 14f;
-
-        _skin.box.normal.background = panel;
-        _skin.verticalScrollbar.normal.background = panel;
-        _skin.verticalScrollbarThumb.normal.background = panelLight;
-
-        ErrorLabel = new GUIStyle(_skin.label)
-        {
-            wordWrap = true,
-        };
-        ErrorLabel.normal.textColor = Palette.Error;
-
-        DimLabel = new GUIStyle(_skin.label);
-        DimLabel.normal.textColor = Palette.TextDim;
-
-        HeaderLabel = new GUIStyle(_skin.label)
-        {
-            fontStyle = FontStyle.Bold,
-        };
-        HeaderLabel.normal.textColor = Palette.Accent;
-
-        HotkeyChip = new GUIStyle(_skin.button)
-        {
-            fontSize = 10,
-            fixedHeight = 18f,
-        };
-
-        TabButton = new GUIStyle(_skin.button)
-        {
-            fixedHeight = 24f,
-        };
-        TabButton.onNormal.background = accentDim;
-        TabButton.onNormal.textColor = Palette.Text;
-        TabButton.onHover.background = accent;
-
-        // styleinteractive deliberately gives every interactive style the SAME background in its
-        // normal and on states, so a toggle drawn with gui.skin.button renders a selected row
-        // identically to an unselected one - no pressed look at all. tabbutton above already had to
-        // override that; a list row needs it for the same reason
-        PickerRow = new GUIStyle(_skin.button);
-        PickerRow.onNormal.background = accentDim;
-        PickerRow.onNormal.textColor = Palette.Text;
-        PickerRow.onHover.background = accent;
-
-        FeatureBox = new GUIStyle(_skin.box)
-        {
-            padding = new RectOffset(8, 8, 6, 6),
-            margin = new RectOffset(0, 0, 2, 2),
-        };
+        style ??= new GUIStyle { padding = new RectOffset(0, 0, 0, 0), clipping = TextClipping.Clip };
+        style.font = Fonts.UI;   // null is legitimate: imgui then uses its built-in face
+        style.fontSize = size;
+        style.fontStyle = weight;
+        style.alignment = anchor;
+        style.wordWrap = wrap;
+        style.normal.textColor = Theme.TextBody;
+        return style;
     }
 
-    private static void StyleInteractive(GUIStyle style, Texture2D normal, Texture2D hover, Texture2D active, Color text)
+    // borderless: paint draws the frame, this only carries the caret, selection and font
+    public static GUIStyle Field
     {
-        if (normal != null)
+        get
         {
-            style.normal.background = normal;
-            style.onNormal.background = normal;
+            _field ??= new GUIStyle
+            {
+                padding = new RectOffset(0, 0, 0, 0),
+                alignment = TextAnchor.MiddleLeft,
+                clipping = TextClipping.Clip,
+            };
+            _field.font = Fonts.UI;
+            _field.fontSize = Metrics.FontBody;
+            _field.normal.textColor = Theme.TextBody;
+            _field.focused.textColor = Theme.TextBody;
+            _field.hover.textColor = Theme.TextBody;
+            _field.active.textColor = Theme.TextBody;
+            return _field;
         }
-        if (hover != null)
-        {
-            style.hover.background = hover;
-            style.onHover.background = hover;
-        }
-        if (active != null)
-        {
-            style.active.background = active;
-            style.onActive.background = active;
-        }
-        style.normal.textColor = text;
-        style.hover.textColor = text;
-        style.active.textColor = text;
     }
 
-    private static Texture2D Solid(Color color)
+    // unity's scroll view owns thumb sizing, drag and click-page, and re-implementing that is more
+    // risk than one generated texture - so this is the second of the three legitimate texture cases.
+    // named on purpose: gui.verticalscrollbar resolves its thumb and buttons as a skin lookup for
+    // style.name + "thumb"/"upbutton"/"downbutton", so an unnamed style makes three failed lookups
+    // per event, each logging a warning and returning the error style. constructing from the
+    // built-in style's name is what keeps those three lookups resolving - the trough is then
+    // re-skinned over it, and the thumb stays the skin's own
+    public static GUIStyle Scrollbar
     {
-        var texture = new Texture2D(1, 1, TextureFormat.RGBA32, false) { hideFlags = HideFlags.HideAndDontSave };
-        texture.SetPixel(0, 0, color);
-        texture.Apply();
-        return texture;
+        get
+        {
+            _scrollbar ??= new GUIStyle("verticalscrollbar") { margin = new RectOffset(0, 0, 0, 0) };
+            Slice(_scrollbar, Theme.ScrollTrough);
+            _scrollbar.fixedWidth = Metrics.ScrollW;
+            return _scrollbar;
+        }
+    }
+
+    // rounded window corners with transparency outside the radius; no padding and no title text,
+    // because the header chrome is drawn by the renderer
+    public static GUIStyle Window
+    {
+        get
+        {
+            _window ??= new GUIStyle { padding = new RectOffset(0, 0, 0, 0) };
+            Slice(_window, Theme.WindowGround, Metrics.Radius);
+            // imgui draws a focused window from onnormal, so both states need the same ground
+            _window.onNormal.background = _window.normal.background;
+            return _window;
+        }
+    }
+
+    // the third texture case, and correction 3 in the plan: a guilayout group's rect is not known
+    // until its children have been laid out, so a painted card ground could only ever come from
+    // the previous pass's rect. begineverticals background is drawn on repaint from the layout
+    // pass's rect, which is exactly the problem it exists to solve
+    public static GUIStyle Card(bool faulted)
+    {
+        var slot = faulted ? _cardFaulted : _card;
+        if (slot == null)
+        {
+            slot = new GUIStyle();
+            if (faulted)
+                _cardFaulted = slot;
+            else
+                _card = slot;
+        }
+        var pad = Mathf.RoundToInt(Metrics.GapM);
+        slot.padding = new RectOffset(pad, pad, pad, pad);
+        slot.margin = new RectOffset(0, 0, Mathf.RoundToInt(Metrics.GapS), Mathf.RoundToInt(Metrics.GapS));
+        SliceFramed(slot, Theme.CardGround, faulted ? Theme.Error : Theme.Border, Metrics.Radius, Metrics.Border);
+        return slot;
+    }
+
+    private static void Slice(GUIStyle style, Color color, float radius = 0f)
+    {
+        var size = Mathf.Max(4, Mathf.RoundToInt(radius) * 2 + 3);
+        var slice = Textures.Rounded(color, size, Mathf.RoundToInt(radius));
+        style.normal.background = slice.Texture;
+        style.border = slice.Border;
+    }
+
+    // a bordered nine-slice: the border colour fills the outer texture and the ground is drawn
+    // inset, which is the same two-pass shape paint.frame uses
+    private static void SliceFramed(GUIStyle style, Color fill, Color border, float radius, float thickness)
+    {
+        var r = Mathf.RoundToInt(radius);
+        var size = Mathf.Max(6, r * 2 + 3);
+        var t = Mathf.Max(1, Mathf.RoundToInt(thickness));
+        var key = Textures.RoundedFramed(fill, border, size, r, t);
+        style.normal.background = key.Texture;
+        style.onNormal.background = key.Texture;
+        style.border = key.Border;
     }
 }

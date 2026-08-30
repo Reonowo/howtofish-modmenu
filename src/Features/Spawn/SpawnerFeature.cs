@@ -14,7 +14,6 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
 {
     private const float ListHeight = 160f;
     private const float ConfirmSeconds = 3f;
-    private const float LabelWidth = 140f;
 
     private static readonly SpawnVariant[] Variants =
     {
@@ -24,6 +23,7 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
     public override string Name => "Spawner";
     public override Tab Tab => Tab.Spawn;
     public override string Description => "spawn any item or fish from the game's own prefab registry";
+    public override MenuIcon Icon => MenuIcon.Fish;
 
     private readonly Setting<SpawnFilter> _filter;
     private readonly Setting<float> _distance;
@@ -83,9 +83,9 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
         // request, so it is worse on both counts
         // conditional wording on purpose: buyitem can also be rejected server-side and never land
         // at all (server.cs:1807), so "will land alive" would be a claim the client cannot make.
-        // this text is not visible at the moment of disable either - menurenderer collapses a
-        // disabled feature's body without calling onmenu - it is what the status line reads when
-        // the feature is next switched back on
+        // an expanded card keeps rendering onmenu while the feature is off, so this text can be on
+        // screen the moment the switch flips - and if the card is collapsed it is what the status
+        // line reads once it is expanded again
         SpawnService.CancelPending(
             "spawner disabled - an in-flight spawn is no longer tracked; if a dead variant lands it stays alive");
         _isArmed = false;
@@ -104,18 +104,26 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
         GUI.enabled = true;
         w.HotkeyRow("Respawn Last", _respawnLast);
 
-        DrawSearch();
-        DrawList();
-        DrawVariantButtons();
-        DrawStatus(hosting);
+        // the card renders whenever it is EXPANDED, which is independent of the switch - so the
+        // action surface has to gate on isenabled itself. spawnservice.tick only runs from
+        // onupdate, i.e. only while enabled, so a request issued with the feature off would strand
+        // ispending and block every later one
+        var saved = GUI.enabled;
+        GUI.enabled = saved && IsEnabled;
+        DrawSearch(w);
+        DrawList(w);
+        DrawVariantButtons(w);
+        GUI.enabled = saved;
+        if (!IsEnabled)
+            w.Dim("switch the spawner on to use the picker");
+        DrawStatus(w, hosting);
     }
 
-    private void DrawSearch()
+    private void DrawSearch(Widgets w)
     {
-        GUILayout.BeginHorizontal();
-        GUILayout.Label("Search", GUILayout.Width(LabelWidth));
-        var next = GUILayout.TextField(_search);
-        GUILayout.EndHorizontal();
+        // the same gui.textfield underneath, so the action-map escalation and the return/'.'
+        // suppression that this box originally forced are unaffected
+        var next = w.TextField("spawner.search", _search, "search the catalog");
         if (next == _search)
             return;
         _search = next;
@@ -123,48 +131,50 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
         _isArmed = false;
     }
 
-    private void DrawList()
+    private void DrawList(Widgets w)
     {
         SpawnSearch.Filter(SpawnCatalog.Entries, _filter.Value, _search, _visible);
         if (_visible.Count == 0)
         {
             // an empty catalog means gameinfo.awake has not filled the registry yet; spawncatalog
             // retries the build on every access, so this resolves itself once a level is loaded
-            GUILayout.Label(SpawnCatalog.Entries.Count == 0 ? "catalog not loaded yet" : "no matches",
-                MenuStyle.DimLabel);
+            w.Dim(SpawnCatalog.Entries.Count == 0 ? "catalog not loaded yet" : "no matches");
             return;
         }
         // nests inside the tab's own scroll view, which is legal imgui; wheel routing between the
-        // two is the known irritation and is on the smoke checklist
-        _listScroll = GUILayout.BeginScrollView(_listScroll, GUILayout.Height(ListHeight));
-        foreach (var entry in _visible)
+        // two is the known irritation and is unchanged by this rework
+        _listScroll = w.BeginList(_listScroll, ListHeight * Metrics.Scale);
+        try
         {
-            var selected = _hasSelection && _selected.Id == entry.Id;
-            var tag = entry.IsBoss ? "boss" : entry.IsCreature ? "fish" : "item";
-            // menustyle.pickerrow, NOT gui.skin.button: the base button style assigns its on-state
-            // background from its normal one, so a toggle drawn with it shows no selection at all.
-            // pickerrow is the same style with a real on-state, which is what smoke row a5 checks
-            var next = GUILayout.Toggle(selected, $"{entry.DisplayName}   ({tag})", MenuStyle.PickerRow);
-            if (next == selected)
-                continue;
-            _isArmed = false;  // a new selection never inherits an armed boss confirm
-            _hasSelection = next;
-            if (next)
+            foreach (var entry in _visible)
+            {
+                var selected = _hasSelection && _selected.Id == entry.Id;
+                var tag = entry.IsBoss ? "boss" : entry.IsCreature ? "fish" : "item";
+                // selectablerow has a real selected state, so the pickerrow workaround for
+                // styleinteractive's identical normal/on backgrounds is gone with the style
+                if (!w.SelectableRow(entry.DisplayName, selected, tag))
+                    continue;
+                _isArmed = false;  // a new selection never inherits an armed boss confirm
+                _hasSelection = true;
                 _selected = entry;
+            }
         }
-        GUILayout.EndScrollView();
+        finally
+        {
+            w.EndList();
+        }
     }
 
-    private void DrawVariantButtons()
+    private void DrawVariantButtons(Widgets w)
     {
         if (!_hasSelection)
         {
-            GUILayout.Label("pick something from the list", MenuStyle.DimLabel);
+            w.Dim("pick something from the list");
             return;
         }
-        // the picker re-filters under the selection, so a narrowed search can leave the selected row
-        // invisible while its buttons stay live - name the target so a spawn is never a surprise
-        GUILayout.Label($"selected: {_selected.DisplayName}", MenuStyle.DimLabel);
+        // the picker re-filters under the selection, so a narrowed search can leave the selected
+        // row invisible while its buttons stay live - name the target so a spawn is never a surprise
+        w.Dim($"selected: {_selected.DisplayName}");
         if (_isArmed && Time.unscaledTime >= _armedUntil)
             _isArmed = false;
 
@@ -175,19 +185,27 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
 
         var pending = SpawnService.IsPending;
         GUILayout.BeginHorizontal();
-        for (var i = 0; i < Variants.Length; i++)
+        try
         {
-            var variant = Variants[i];
-            var armed = _isArmed && _armedVariant == variant;
-            var label = armed
-                ? $"confirm: {SpawnRules.Label(variant)} {_selected.DisplayName}?"
-                : SpawnRules.Label(variant);
-            GUI.enabled = _allowed[i] && !pending;
-            if (GUILayout.Button(new GUIContent(label, _allowed[i] ? SpawnRules.Note(_selected, variant) : _reasons[i])))
-                Activate(variant, armed);
-            GUI.enabled = true;
+            for (var i = 0; i < Variants.Length; i++)
+            {
+                var variant = Variants[i];
+                var armed = _isArmed && _armedVariant == variant;
+                var label = armed
+                    ? $"confirm: {SpawnRules.Label(variant)} {_selected.DisplayName}?"
+                    : SpawnRules.Label(variant);
+                // an armed boss confirm is a danger button, so the second click looks like what it
+                // is; everything else is a normal one
+                var kind = armed ? ButtonKind.Danger : ButtonKind.Normal;
+                var reason = _allowed[i] ? SpawnRules.Note(_selected, variant) : _reasons[i];
+                if (w.Button(label, kind, _allowed[i] && !pending, reason))
+                    Activate(variant, armed);
+            }
         }
-        GUILayout.EndHorizontal();
+        finally
+        {
+            GUILayout.EndHorizontal();
+        }
 
         // printed as well as tooltipped: a tooltip on a disabled control is not something to rely
         // on, and nothing about why a button is off should require hovering it
@@ -195,7 +213,7 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
         {
             var line = _allowed[i] ? SpawnRules.Note(_selected, Variants[i]) : _reasons[i];
             if (!string.IsNullOrEmpty(line))
-                GUILayout.Label($"{SpawnRules.Label(Variants[i])} - {line}", MenuStyle.DimLabel);
+                w.Dim($"{SpawnRules.Label(Variants[i])} - {line}");
         }
     }
 
@@ -220,15 +238,14 @@ public sealed class SpawnerFeature : Feature<SpawnerFeature>
         _hasLast = true;
     }
 
-    private static void DrawStatus(bool hosting)
+    private static void DrawStatus(Widgets w, bool hosting)
     {
         // the mode is always stated, so host versus client is never a guess
-        GUILayout.Label(hosting
+        w.Dim(hosting
             ? "host - spawns land in front of the camera; all four variants are open"
-            : "client - the item arrives in your hands; dead is a kill once it lands; drip is host-only",
-            MenuStyle.DimLabel);
+            : "client - the item arrives in your hands; dead is a kill once it lands; drip is host-only");
         var status = SpawnService.Status;
         if (!string.IsNullOrEmpty(status))
-            GUILayout.Label(status, MenuStyle.DimLabel);
+            w.Dim(status);
     }
 }
